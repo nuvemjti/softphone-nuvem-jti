@@ -1,0 +1,40 @@
+name: NuvemJTiSoftphone
+options:
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  Linphone:
+    url: https://github.com/BelledonneCommunications/linphone-sdk-swift-ios.git
+    exactVersion: 5.5.42
+targets:
+  NuvemJTiSoftphone:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: ../assets
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: Linphone
+        product: linphonesw
+    scheme:
+      gatherCoverageData: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: br.com.nuvemjti.softphone
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "0.4.7"
+        CURRENT_PROJECT_VERSION: "11"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Generated/Info.plist
+      properties:
+        CFBundleDisplayName: Nuvem JTi Softphone
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        NSMicrophoneUsageDescription: O microfone é usado nas chamadas do seu ramal.
+        NSCameraUsageDescription: A câmera envia vídeo quando você a liga durante uma chamada.
+        CFBundleURLTypes:
+          - CFBundleURLName: br.com.nuvemjti.softphone.activate
+            CFBundleURLSchemes: [nuvemjti]

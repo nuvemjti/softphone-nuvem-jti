@@ -1,0 +1,22 @@
+plugins {
+    id 'com.android.application' version '8.10.1'
+}
+
+android {
+    namespace 'br.com.nuvemjti.softphone'
+    compileSdk 36
+    sourceSets.main.assets.srcDir('../assets')
+    buildFeatures { buildConfig true }
+
+    defaultConfig {
+        applicationId 'br.com.nuvemjti.softphone'
+        minSdk 26
+        targetSdk 36
+        versionCode 12
+        versionName '0.4.8'
+    }
+}
+
+dependencies {
+    implementation 'org.linphone:linphone-sdk-android:5.5.0'
+}

@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Softphone Nuvem JTi" Language="1046" Version="$(var.Version)"
+           Manufacturer="Nuvem JTi" UpgradeCode="B067637B-55FE-482F-A446-6CA42DDA0F25">
+    <Package InstallerVersion="500" InstallScope="perUser" Platform="x64" Compressed="yes" />
+    <MajorUpgrade DowngradeErrorMessage="Ative as atualizacoes sobre a versao mais recente do Softphone."
+                  Schedule="afterInstallInitialize" />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="PhoneIcon" SourceFile="$(var.PhoneIcon)" />
+    <Property Id="ARPPRODUCTICON" Value="PhoneIcon" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="VendorFolder" Name="Nuvem JTi">
+          <Directory Id="SoftphoneFolder" Name="Softphone">
+            <Directory Id="InstallFolder" Name="Application">
+              <Component Id="ActivationProtocol" Guid="D32FBCC4-B3A8-4CC1-AC9A-B92892194DE6" Win64="yes">
+                <RegistryKey Root="HKCU" Key="Software\Classes\nuvemjti">
+                  <RegistryValue Type="string" Value="URL: Softphone Nuvem JTi" />
+                  <RegistryValue Type="string" Name="URL Protocol" Value="" KeyPath="yes" />
+                  <RegistryKey Key="DefaultIcon">
+                    <RegistryValue Type="string" Value="&quot;[#SoftphoneExe]&quot;,0" />
+                  </RegistryKey>
+                  <RegistryKey Key="shell\open\command">
+                    <RegistryValue Type="string" Value="&quot;[#SoftphoneExe]&quot; &quot;%1&quot;" />
+                  </RegistryKey>
+                </RegistryKey>
+                <RemoveFolder Id="CleanInstallFolder" On="uninstall" />
+                <RemoveFolder Id="CleanSoftphoneFolder" Directory="SoftphoneFolder" On="uninstall" />
+                <RemoveFolder Id="CleanVendorFolder" Directory="VendorFolder" On="uninstall" />
+              </Component>
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartShortcut" Guid="B50287D7-1602-4D1A-91C7-77E11946A16D" Win64="yes">
+          <Shortcut Id="StartSoftphone" Name="Softphone Nuvem JTi" Target="[#SoftphoneExe]" WorkingDirectory="BinFolder" Icon="PhoneIcon" />
+          <RegistryValue Root="HKCU" Key="Software\Nuvem JTi\Softphone\Installer" Name="StartShortcut" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+      <Directory Id="DesktopFolder">
+        <Component Id="DesktopShortcut" Guid="90AF4270-6097-4E5B-A177-3D1E41C8E1B5" Win64="yes">
+          <Shortcut Id="DesktopSoftphone" Name="Softphone Nuvem JTi" Target="[#SoftphoneExe]" WorkingDirectory="BinFolder" Icon="PhoneIcon" />
+          <RegistryValue Root="HKCU" Key="Software\Nuvem JTi\Softphone\Installer" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </Directory>
+    <Feature Id="Softphone" Title="Softphone Nuvem JTi" Level="1">
+      <ComponentGroupRef Id="SoftphoneFiles" />
+      <ComponentRef Id="ActivationProtocol" />
+      <ComponentRef Id="StartShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
+  </Product>
+</Wix>

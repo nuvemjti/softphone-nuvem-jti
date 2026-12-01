@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Nuvem JTi Softphone
+Comment=Telefone do PABX
+Exec=nuvemjti-softphone %u
+Icon=nuvemjti-softphone
+Terminal=false
+Categories=Network;Telephony;
+MimeType=x-scheme-handler/nuvemjti;
