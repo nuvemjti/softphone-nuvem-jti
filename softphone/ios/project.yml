@@ -25,13 +25,24 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: br.com.nuvemjti.softphone
         SWIFT_VERSION: "5.0"
         MARKETING_VERSION: "0.4.7"
-        CURRENT_PROJECT_VERSION: "11"
+        CURRENT_PROJECT_VERSION: "12"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: Generated/Info.plist
       properties:
         CFBundleDisplayName: Nuvem JTi Softphone
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes: [audio]
         NSMicrophoneUsageDescription: O microfone é usado nas chamadas do seu ramal.
         NSCameraUsageDescription: A câmera envia vídeo quando você a liga durante uma chamada.
