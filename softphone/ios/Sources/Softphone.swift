@@ -68,6 +68,9 @@ final class PhoneModel: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["SOFTPHONE_CAPTURE_SCREENSHOT"] == "1" { return }
+        #endif
         do { if let saved = try AccountKeychain.load() { try connect(saved) } }
         catch { alert = "Não foi possível carregar o ramal." }
     }
