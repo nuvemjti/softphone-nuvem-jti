@@ -198,6 +198,8 @@ public final class PhoneActivity extends Activity {
                 new Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
                     android.net.Uri.parse("package:" + getPackageName()))));
         }
+        button(preferences, "Política de privacidade", () -> startActivity(new Intent(Intent.ACTION_VIEW,
+            android.net.Uri.parse("https://new-pabx.nuvemjti.com.br/privacidade-softphone.html"))));
         button(preferences, "Remover conta", () -> showDialog(new AlertDialog.Builder(this)
             .setMessage("Remover o ramal deste aparelho?").setNegativeButton("Cancelar", null)
             .setPositiveButton("Remover", (dialog, choice) -> {
