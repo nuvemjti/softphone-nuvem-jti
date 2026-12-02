@@ -754,6 +754,9 @@ private struct MediaForm: View {
                     options("Perfil de codecs", $draft.codec, PhoneMedia.codecLabels)
                     options("Método DTMF", $draft.dtmf, PhoneMedia.dtmfLabels)
                 }
+                Section("Sobre") {
+                    Link("Política de privacidade", destination: URL(string: "https://new-pabx.nuvemjti.com.br/privacidade-softphone.html")!)
+                }
             }.navigationTitle("Configurações")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
