@@ -36,7 +36,7 @@ internal sealed partial class Phone
         audio.Controls.Add(MakeField("Volume de escuta (dB)", ear), 0, 3);
         audio.Controls.Add(MakeField("Ganho do microfone (dB)", mic), 1, 3);
         PlaceSetting(audio, EqualButtons(ButtonFor("Testar saída aplicada", sip.TestPlayback, 0),
-            ButtonFor("Atualizar dispositivos", FillMedia, 0)), 4);
+            ButtonFor("Atualizar dispositivos", () => { sip.ReloadDevices(); FillDevices(); }, 0)), 4);
         sipProtocol.Items.AddRange(ProtocolLabels);
         codecs.Items.AddRange(new object[] { "Padrão", "Compatibilidade · G.711 A-law, μ-law", "HD · Opus, G.711 A-law, μ-law" });
         dtmf.Items.AddRange(new object[] { "Padrão", "RFC 4733 · RTP", "SIP INFO", "RTP com fallback SIP INFO" });
@@ -121,10 +121,7 @@ internal sealed partial class Phone
 
     private void FillMedia()
     {
-        string[] playback = sip.Devices(false);
-        DevicePicker(input, sip.Devices(true), preferences.Capture);
-        DevicePicker(output, playback, preferences.Playback);
-        DevicePicker(ring, playback, preferences.Ringer);
+        FillDevices();
         sipProtocol.SelectedIndex = Math.Max(0, Array.IndexOf(Protocols, preferences.Protocol));
         sipPort.Value = preferences.Protocol == "" && currentProfile != null ? currentProfile.Port : preferences.Port;
         sipPort.Enabled = sipProtocol.SelectedIndex > 0;
@@ -137,6 +134,14 @@ internal sealed partial class Phone
         saveMedia.Enabled = currentProfile != null;
         appliedMedia.Text = currentProfile == null ? "Ative o ramal para aplicar as opções de telefonia."
             : "Transporte do perfil: " + currentProfile.Transport.ToUpperInvariant() + " · porta " + currentProfile.Port + ".";
+    }
+
+    private void FillDevices()
+    {
+        string[] playback = sip.Devices(false);
+        DevicePicker(input, sip.Devices(true), preferences.Capture);
+        DevicePicker(output, playback, preferences.Playback);
+        DevicePicker(ring, playback, preferences.Ringer);
     }
 
     private static void DevicePicker(ComboBox list, string[] devices, string selected)
