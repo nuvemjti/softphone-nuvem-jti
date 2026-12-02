@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 
 internal sealed partial class SipCore
 {
@@ -14,16 +15,18 @@ internal sealed partial class SipCore
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_payload_type_unref(IntPtr value);
     [DllImport("bctoolbox.dll", CallingConvention = Cdecl)] private static extern IntPtr bctbx_list_append(IntPtr list, IntPtr value);
     [DllImport("bctoolbox.dll", CallingConvention = Cdecl)] private static extern void bctbx_list_free(IntPtr value);
+    [DllImport("bctoolbox.dll", CallingConvention = Cdecl)] private static extern void bctbx_free(IntPtr value);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_core_set_use_info_for_dtmf(IntPtr value, byte enabled);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_core_set_use_rfc2833_for_dtmf(IntPtr value, byte enabled);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern byte linphone_core_get_use_info_for_dtmf(IntPtr value);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern byte linphone_core_get_use_rfc2833_for_dtmf(IntPtr value);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern IntPtr linphone_core_get_sound_devices_list(IntPtr value);
-    [DllImport(Dll, CallingConvention = Cdecl)] private static extern byte linphone_core_sound_device_can_capture(IntPtr value, string name);
-    [DllImport(Dll, CallingConvention = Cdecl)] private static extern byte linphone_core_sound_device_can_playback(IntPtr value, string name);
-    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_set_capture_device(IntPtr value, string name);
-    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_set_playback_device(IntPtr value, string name);
-    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_set_ringer_device(IntPtr value, string name);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_core_reload_sound_devices(IntPtr value);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern byte linphone_core_sound_device_can_capture(IntPtr value, IntPtr name);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern byte linphone_core_sound_device_can_playback(IntPtr value, IntPtr name);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_set_capture_device(IntPtr value, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_set_playback_device(IntPtr value, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_set_ringer_device(IntPtr value, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_play_local(IntPtr value, string file);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern IntPtr linphone_call_get_current_params(IntPtr value);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern IntPtr linphone_call_params_get_used_audio_payload_type(IntPtr value);
@@ -59,16 +62,35 @@ internal sealed partial class SipCore
     {
         var names = new List<string>();
         if (core == IntPtr.Zero) return names.ToArray();
-        var array = linphone_core_get_sound_devices_list(core);
-        for (int index = 0; array != IntPtr.Zero; index++)
+        var list = linphone_core_get_sound_devices_list(core);
+        try
         {
-            var item = Marshal.ReadIntPtr(array, index * IntPtr.Size);
-            if (item == IntPtr.Zero) break;
-            var name = Marshal.PtrToStringAnsi(item);
-            if ((capture ? linphone_core_sound_device_can_capture(core, name) : linphone_core_sound_device_can_playback(core, name)) != 0)
-                names.Add(name);
+            for (var node = list; node != IntPtr.Zero; node = bctbx_list_next(node))
+            {
+                var id = bctbx_list_get_data(node);
+                if (id == IntPtr.Zero) continue;
+                if ((capture ? linphone_core_sound_device_can_capture(core, id) : linphone_core_sound_device_can_playback(core, id)) == 0) continue;
+                int length = 0;
+                while (Marshal.ReadByte(id, length) != 0) ++length;
+                var bytes = new byte[length];
+                Marshal.Copy(id, bytes, 0, length);
+                names.Add(Encoding.UTF8.GetString(bytes));
+            }
+        }
+        finally
+        {
+            for (var node = list; node != IntPtr.Zero; node = bctbx_list_next(node))
+                bctbx_free(bctbx_list_get_data(node));
+            bctbx_list_free(list);
         }
         return names.ToArray();
+    }
+
+    internal void ReloadDevices()
+    {
+        if (core == IntPtr.Zero) return;
+        if (CallState != 0 || Consulting) throw new InvalidOperationException("Finalize a ligação para atualizar os dispositivos.");
+        linphone_core_reload_sound_devices(core);
     }
 
     private static string CodecName(IntPtr value)
@@ -123,10 +145,11 @@ internal sealed partial class SipCore
                 finally { bctbx_list_free(ordered); }
             });
         }
-        if (Devices(true).Contains(options.Capture)) linphone_core_set_capture_device(core, options.Capture);
+        var inputs = Devices(true);
         var outputs = Devices(false);
-        if (outputs.Contains(options.Playback)) linphone_core_set_playback_device(core, options.Playback);
-        if (outputs.Contains(options.Ringer)) linphone_core_set_ringer_device(core, options.Ringer);
+        linphone_core_set_capture_device(core, inputs.Contains(options.Capture) ? options.Capture : null);
+        linphone_core_set_playback_device(core, outputs.Contains(options.Playback) ? options.Playback : null);
+        linphone_core_set_ringer_device(core, outputs.Contains(options.Ringer) ? options.Ringer : null);
         Audio(options.EarGain, options.MicGain);
     }
 }
