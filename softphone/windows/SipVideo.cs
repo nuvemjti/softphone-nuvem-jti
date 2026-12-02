@@ -85,6 +85,24 @@ internal sealed partial class SipCore
         }
     }
 
+#if VOICE_ONLY
+    private void DisableVideo(IntPtr factory)
+    {
+        linphone_core_enable_video_capture(core, 0);
+        linphone_core_enable_video_display(core, 0);
+        linphone_core_enable_video_preview(core, 0);
+        var policy = linphone_factory_create_video_activation_policy(factory);
+        if (policy == IntPtr.Zero) return;
+        try
+        {
+            linphone_video_activation_policy_set_automatically_initiate(policy, 0);
+            linphone_video_activation_policy_set_automatically_accept(policy, 0);
+            linphone_core_set_video_activation_policy(core, policy);
+        }
+        finally { linphone_video_activation_policy_unref(policy); }
+    }
+#endif
+
     internal void SetVideoWindow(IntPtr window)
     {
         if (!VideoAvailable || window == videoWindow) return;
