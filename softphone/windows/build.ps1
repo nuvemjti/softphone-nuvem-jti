@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)] [string] $Output,
     [Parameter(Mandatory)] [string] $Wix,
     [version] $Version = '0.4.5',
+    [switch] $VoiceOnly,
     [string] $SignTool,
     [ValidatePattern('^[a-fA-F0-9]{40}$')] [string] $SigningThumbprint,
     [uri] $TimestampUrl,
@@ -50,7 +51,9 @@ $sources = Get-ChildItem $PSScriptRoot -Filter '*.cs' | Where-Object Name -ne 'I
 $light = (Resolve-Path (Join-Path $PSScriptRoot '../assets/logo-light.png')).Path
 $dark = (Resolve-Path (Join-Path $PSScriptRoot '../assets/logo-dark.png')).Path
 $icon = (Resolve-Path (Join-Path $PSScriptRoot 'app.ico')).Path
-& $csc /nologo /platform:x64 /target:winexe /optimize+ "/out:$app" "/win32icon:$icon" "/resource:$light,logo-light.png" "/resource:$dark,logo-dark.png" /reference:System.Windows.Forms.dll,System.Drawing.dll,System.Web.dll,System.Web.Extensions.dll,System.Security.dll,System.Net.Http.dll @sources
+$features = @()
+if ($VoiceOnly) { $features += '/define:VOICE_ONLY' }
+& $csc /nologo /platform:x64 /target:winexe /optimize+ "/out:$app" "/win32icon:$icon" "/resource:$light,logo-light.png" "/resource:$dark,logo-dark.png" '/reference:System.Windows.Forms.dll,System.Drawing.dll,System.Web.dll,System.Web.Extensions.dll,System.Security.dll,System.Net.Http.dll' @features @sources
 if ($LASTEXITCODE) { throw 'Falha na compilação do cliente Windows.' }
 if ($signingRequested) { Set-ReleaseSignature $app }
 Get-ChildItem -LiteralPath (Join-Path $Sdk 'bin') -Filter '*.dll' -File |
