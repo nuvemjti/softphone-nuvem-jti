@@ -3,7 +3,7 @@ set -euo pipefail
 
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 out=$(realpath -m -- "${1:?Indique o diretório de saída}")
-version=0.4.7
+version=0.4.9
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 root="$scratch/root"

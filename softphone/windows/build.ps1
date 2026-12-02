@@ -53,7 +53,7 @@ $dark = (Resolve-Path (Join-Path $PSScriptRoot '../assets/logo-dark.png')).Path
 $icon = (Resolve-Path (Join-Path $PSScriptRoot 'app.ico')).Path
 $features = @()
 if ($VoiceOnly) { $features += '/define:VOICE_ONLY' }
-& $csc /nologo /platform:x64 /target:winexe /optimize+ "/out:$app" "/win32icon:$icon" "/resource:$light,logo-light.png" "/resource:$dark,logo-dark.png" '/reference:System.Windows.Forms.dll,System.Drawing.dll,System.Web.dll,System.Web.Extensions.dll,System.Security.dll,System.Net.Http.dll' @features @sources
+& $csc /nologo /codepage:65001 /platform:x64 /target:winexe /optimize+ "/out:$app" "/win32icon:$icon" "/resource:$light,logo-light.png" "/resource:$dark,logo-dark.png" '/reference:System.Windows.Forms.dll,System.Drawing.dll,System.Web.dll,System.Web.Extensions.dll,System.Security.dll,System.Net.Http.dll' @features @sources
 if ($LASTEXITCODE) { throw 'Falha na compilação do cliente Windows.' }
 if ($signingRequested) { Set-ReleaseSignature $app }
 Get-ChildItem -LiteralPath (Join-Path $Sdk 'bin') -Filter '*.dll' -File |

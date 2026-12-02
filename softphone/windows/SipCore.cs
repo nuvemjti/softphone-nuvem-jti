@@ -209,6 +209,7 @@ internal sealed partial class SipCore : IDisposable
     {
         if (core == IntPtr.Zero) return;
         linphone_core_iterate(core);
+        if (CallState != 0) { StopMicrophoneTest(); StopCameraTest(); }
         if (!Consulting) return;
         if (finishing)
         {
@@ -337,12 +338,15 @@ internal sealed partial class SipCore : IDisposable
     }
     public void Dispose()
     {
+        StopMicrophoneTest();
+        StopCameraTest();
         StopCamera();
         SetVideoWindow(IntPtr.Zero);
         VideoAvailable = false;
         ResetConsultation(null);
         if (account != IntPtr.Zero) { linphone_account_unref(account); account = IntPtr.Zero; }
         if (core != IntPtr.Zero) { linphone_core_stop(core); linphone_core_unref(core); core = IntPtr.Zero; }
+        RemovePlaybackTest();
         videoCallState = null;
     }
 }

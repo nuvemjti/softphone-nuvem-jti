@@ -86,7 +86,12 @@ internal sealed partial class Phone
         transferButton = CallButton("Transferir", "\uE8AA", () => ToggleCallPanel(callTransfer));
         cameraButton = CallButton("Ligar câmera", "\uE714", () =>
         {
-            try { sip.ToggleCamera(); }
+            try
+            {
+                if (!sip.SendingVideo && !sip.SelectPhysicalCamera())
+                    throw new InvalidOperationException("Nenhuma câmera disponível. Confira a câmera e as permissões do Windows.");
+                sip.ToggleCamera();
+            }
             catch (InvalidOperationException error) { ShowError(error.Message); }
         });
         callControls.Controls.Add(EqualButtons(mute, keypadButton, audioButton), 0, 0);

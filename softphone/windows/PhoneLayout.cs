@@ -88,7 +88,7 @@ internal sealed partial class Phone
         settingsFooter.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
         settingsFooter.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         settings.Controls.Add(settingsFooter, 0, 3);
-        var audio = SettingsGrid(50, 50, 50, 50, 42);
+        var audio = SettingsGrid(50, 50, 50, 50, 42, 42);
         var phone = SettingsGrid(50, 50, 50);
         settingsPages[0] = audio;
         settingsPages[1] = phone;

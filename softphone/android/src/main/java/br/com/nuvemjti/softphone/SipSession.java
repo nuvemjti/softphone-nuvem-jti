@@ -1,6 +1,7 @@
 package br.com.nuvemjti.softphone;
 
 import android.content.Context;
+import android.media.AudioManager;
 import android.os.SystemClock;
 import org.json.JSONObject;
 import org.linphone.core.Account;
@@ -29,11 +30,17 @@ final class SipSession {
     private boolean finishing, cancelling, transferFailed;
     private Call ringing;
     private Call cameraCall;
+    private AudioManager audioManager;
+    private boolean communicationMode;
     private final CoreListenerStub events = new CoreListenerStub() {
         @Override public void onCallStateChanged(Core engine, Call call, Call.State state, String message) {
             if (engine != core) return;
-            if (!call.equals(cameraCall)) call.setCameraEnabled(false);
-            else if (!live(call)) stopCamera();
+            if (call.equals(cameraCall) && !live(call)) stopCamera();
+            else if (!call.equals(cameraCall) && (isIncoming(state) || state == Call.State.OutgoingInit
+                    || state == Call.State.Connected)) call.setCameraEnabled(false);
+            if (state == Call.State.UpdatedByRemote) acceptVideoUpdate(call);
+            if (state == Call.State.Connected || state == Call.State.StreamsRunning) prepareCallAudio();
+            if (!live(call) && java.util.Arrays.stream(engine.getCalls()).noneMatch(SipSession::live)) finishCallAudio();
             if (isIncoming(state)) ringing = call;
             else if (call.equals(ringing)) ringing = null;
             PhoneService.sessionChanged();
@@ -51,6 +58,7 @@ final class SipSession {
             || !transport.matches("udp|tcp|tls") || port < 1 || port > 65535 || !number.matches("[0-9]{1,16}"))
             throw new IllegalArgumentException();
         stop();
+        audioManager = context.getSystemService(AudioManager.class);
         domain = server + ":" + options.port(port) + ";transport=" + options.transport(transport);
         Factory factory = Factory.instance();
         try {
@@ -62,7 +70,7 @@ final class SipSession {
             options.apply(core);
             if (core.videoSupported()) {
                 core.setVideoDisplayEnabled(true);
-                core.setVideoCaptureEnabled(false);
+                core.setVideoCaptureEnabled(true);
                 core.setVideoPreviewEnabled(false);
                 VideoActivationPolicy video = factory.createVideoActivationPolicy();
                 video.setAutomaticallyInitiate(false);
@@ -95,6 +103,7 @@ final class SipSession {
 
     void stop() {
         stopCamera();
+        finishCallAudio();
         resetConsultation("");
         account = null;
         domain = extension = null;
@@ -117,19 +126,59 @@ final class SipSession {
         if (cameraCall == null) return;
         if (live(cameraCall)) cameraCall.setCameraEnabled(false);
         cameraCall = null;
-        if (core != null) core.setVideoCaptureEnabled(false);
+    }
+
+    void prepareCallAudio() {
+        if (audioManager == null || communicationMode || audioManager.getMode() == AudioManager.MODE_IN_CALL) return;
+        if (audioManager.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+            audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            communicationMode = true;
+        }
+    }
+
+    void finishCallAudio() {
+        if (!communicationMode) return;
+        communicationMode = false;
+        if (audioManager != null && audioManager.getMode() == AudioManager.MODE_IN_COMMUNICATION)
+            audioManager.setMode(AudioManager.MODE_NORMAL);
+    }
+
+    boolean selectCamera() {
+        if (core == null || !core.videoSupported()) return false;
+        if (isPhysicalCamera(core.getVideoDevice())) return true;
+        for (String device : core.getVideoDevicesList())
+            if (isPhysicalCamera(device) && core.setVideoDevice(device) == 0) return true;
+        return false;
+    }
+
+    private static boolean isPhysicalCamera(String device) {
+        if (device == null || device.isEmpty()) return false;
+        String lower = device.toLowerCase(java.util.Locale.ROOT);
+        return !lower.contains("staticimage") && !lower.contains("static picture");
+    }
+
+    private void acceptVideoUpdate(Call call) {
+        CallParams offered = call.getRemoteParams();
+        if (offered == null || !offered.isVideoEnabled()) return;
+        CallParams answer = core.createCallParams(call);
+        if (answer == null) return;
+        boolean sending = sendingVideo(call);
+        call.setCameraEnabled(sending);
+        answer.setVideoEnabled(true);
+        answer.setVideoDirection(sending ? MediaDirection.SendRecv : MediaDirection.RecvOnly);
+        call.acceptUpdate(answer);
     }
 
     void toggleCamera(Call call) {
         if (core == null || !core.videoSupported() || !live(call) || call.getState() != Call.State.StreamsRunning
             || !call.equals(current()) || original != null) return;
         boolean enable = !sendingVideo(call);
+        if (enable && !selectCamera()) throw new IllegalStateException("Câmera do dispositivo indisponível.");
         stopCamera();
         CallParams params = core.createCallParams(call);
         if (params == null) throw new IllegalStateException();
         if (enable) {
             cameraCall = call;
-            core.setVideoCaptureEnabled(true);
             call.setCameraEnabled(true);
         }
         params.setVideoEnabled(enable || receivingVideo(call));

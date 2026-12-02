@@ -24,10 +24,12 @@ internal sealed partial class SipCore
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_core_reload_sound_devices(IntPtr value);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern byte linphone_core_sound_device_can_capture(IntPtr value, IntPtr name);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern byte linphone_core_sound_device_can_playback(IntPtr value, IntPtr name);
-    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_set_capture_device(IntPtr value, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
-    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_set_playback_device(IntPtr value, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
-    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_set_ringer_device(IntPtr value, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_set_capture_device(IntPtr value, IntPtr name);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_set_playback_device(IntPtr value, IntPtr name);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_set_ringer_device(IntPtr value, IntPtr name);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_play_local(IntPtr value, string file);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_start_echo_tester(IntPtr value, uint rate);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_stop_echo_tester(IntPtr value);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern IntPtr linphone_call_get_current_params(IntPtr value);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern IntPtr linphone_call_params_get_used_audio_payload_type(IntPtr value);
 
@@ -53,28 +55,87 @@ internal sealed partial class SipCore
 
     internal void TestPlayback()
     {
-        var file = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "share", "sounds", "linphone", "hello8000.wav"));
-        if (core == IntPtr.Zero || CallState != 0 || linphone_core_play_local(core, file) != 0)
+        if (core == IntPtr.Zero || CallState != 0 || echoTesting)
+            throw new InvalidOperationException("Deixe o ramal livre para testar a saída de áudio.");
+        if (playbackTestFile == null)
+        {
+            playbackTestFile = Path.Combine(Path.GetTempPath(), "softphone-tone-" + Guid.NewGuid().ToString("N") + ".wav");
+            try
+            {
+                using (var wav = new BinaryWriter(new FileStream(playbackTestFile, FileMode.CreateNew)))
+                {
+                    const int rate = 16000, count = 8000;
+                    wav.Write(Encoding.ASCII.GetBytes("RIFF")); wav.Write(36 + count * 2);
+                    wav.Write(Encoding.ASCII.GetBytes("WAVEfmt ")); wav.Write(16);
+                    wav.Write((short)1); wav.Write((short)1);
+                    wav.Write(rate); wav.Write(rate * 2); wav.Write((short)2); wav.Write((short)16);
+                    wav.Write(Encoding.ASCII.GetBytes("data")); wav.Write(count * 2);
+                    for (int i = 0; i < count; i++)
+                    {
+                        double fade = Math.Min(1.0, Math.Min(i, count - 1 - i) / 300.0);
+                        wav.Write((short)(5700 * fade * Math.Sin(2 * Math.PI * 520 * i / rate)));
+                    }
+                }
+            }
+            catch { RemovePlaybackTest(); throw; }
+        }
+        if (linphone_core_play_local(core, playbackTestFile) != 0)
             throw new InvalidOperationException("A saída não pôde ser testada. Confira o dispositivo e tente com o ramal livre.");
     }
 
-    internal string[] Devices(bool capture)
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
+    private string playbackTestFile;
+    private bool echoTesting;
+
+    internal void StartMicrophoneTest()
     {
-        var names = new List<string>();
-        if (core == IntPtr.Zero) return names.ToArray();
+        if (core == IntPtr.Zero || CallState != 0 || Consulting || echoTesting ||
+            linphone_core_start_echo_tester(core, 16000) < 0)
+            throw new InvalidOperationException("O teste do microfone só pode começar com o ramal livre.");
+        echoTesting = true;
+    }
+
+    internal void StopMicrophoneTest()
+    {
+        if (!echoTesting) return;
+        echoTesting = false;
+        linphone_core_stop_echo_tester(core);
+    }
+
+    private void RemovePlaybackTest()
+    {
+        if (playbackTestFile == null) return;
+        try { File.Delete(playbackTestFile); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        playbackTestFile = null;
+    }
+
+    private static byte[] NativeName(IntPtr pointer)
+    {
+        int length = 0;
+        while (Marshal.ReadByte(pointer, length) != 0) ++length;
+        var bytes = new byte[length];
+        Marshal.Copy(pointer, bytes, 0, length);
+        return bytes;
+    }
+
+    internal static string DecodeDeviceName(byte[] bytes)
+    {
+        try { return StrictUtf8.GetString(bytes); }
+        catch (DecoderFallbackException) { return Encoding.GetEncoding(1252).GetString(bytes); }
+    }
+
+    private void ReadSoundDevices(Action<IntPtr, byte[]> action)
+    {
+        if (core == IntPtr.Zero) return;
         var list = linphone_core_get_sound_devices_list(core);
         try
         {
             for (var node = list; node != IntPtr.Zero; node = bctbx_list_next(node))
             {
                 var id = bctbx_list_get_data(node);
-                if (id == IntPtr.Zero) continue;
-                if ((capture ? linphone_core_sound_device_can_capture(core, id) : linphone_core_sound_device_can_playback(core, id)) == 0) continue;
-                int length = 0;
-                while (Marshal.ReadByte(id, length) != 0) ++length;
-                var bytes = new byte[length];
-                Marshal.Copy(id, bytes, 0, length);
-                names.Add(Encoding.UTF8.GetString(bytes));
+                if (id != IntPtr.Zero) action(id, NativeName(id));
             }
         }
         finally
@@ -83,7 +144,16 @@ internal sealed partial class SipCore
                 bctbx_free(bctbx_list_get_data(node));
             bctbx_list_free(list);
         }
-        return names.ToArray();
+    }
+
+    internal string[] Devices(bool capture)
+    {
+        var names = new List<string>();
+        ReadSoundDevices((id, bytes) => {
+            if ((capture ? linphone_core_sound_device_can_capture(core, id) : linphone_core_sound_device_can_playback(core, id)) != 0)
+                names.Add(DecodeDeviceName(bytes));
+        });
+        return names.Distinct().ToArray();
     }
 
     internal void ReloadDevices()
@@ -145,11 +215,34 @@ internal sealed partial class SipCore
                 finally { bctbx_list_free(ordered); }
             });
         }
-        var inputs = Devices(true);
-        var outputs = Devices(false);
-        linphone_core_set_capture_device(core, inputs.Contains(options.Capture) ? options.Capture : null);
-        linphone_core_set_playback_device(core, outputs.Contains(options.Playback) ? options.Playback : null);
-        linphone_core_set_ringer_device(core, outputs.Contains(options.Ringer) ? options.Ringer : null);
+        IntPtr capture = IntPtr.Zero, playback = IntPtr.Zero, ringer = IntPtr.Zero;
+        ReadSoundDevices((id, bytes) => {
+            var name = DecodeDeviceName(bytes);
+            var oldName = Encoding.UTF8.GetString(bytes);
+            bool isInput = linphone_core_sound_device_can_capture(core, id) != 0;
+            bool isOutput = linphone_core_sound_device_can_playback(core, id) != 0;
+            if (isInput && (options.Capture == name || options.Capture == oldName))
+            {
+                linphone_core_set_capture_device(core, id);
+                capture = id;
+                options.Capture = name;
+            }
+            if (isOutput && (options.Playback == name || options.Playback == oldName))
+            {
+                linphone_core_set_playback_device(core, id);
+                playback = id;
+                options.Playback = name;
+            }
+            if (isOutput && (options.Ringer == name || options.Ringer == oldName))
+            {
+                linphone_core_set_ringer_device(core, id);
+                ringer = id;
+                options.Ringer = name;
+            }
+        });
+        if (capture == IntPtr.Zero) linphone_core_set_capture_device(core, IntPtr.Zero);
+        if (playback == IntPtr.Zero) linphone_core_set_playback_device(core, IntPtr.Zero);
+        if (ringer == IntPtr.Zero) linphone_core_set_ringer_device(core, IntPtr.Zero);
         Audio(options.EarGain, options.MicGain);
     }
 }

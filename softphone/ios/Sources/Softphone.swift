@@ -36,16 +36,24 @@ final class PhoneModel: ObservableObject {
     @Published var speakerphone = false
     @Published private(set) var cameraOn = false
     @Published private(set) var remoteVideo = false
+    @Published private(set) var testingMicrophone = false
+    @Published private(set) var testingCamera = false
     @Published var media = PhoneMedia()
     @Published var applyingMedia = false
     private var original: Call?
     private var consultation: Call?
     private var cameraCall: Call?
     private weak var videoView: UIView?
+    private weak var cameraTestView: UIView?
+    private var speakerTest: AVAudioEngine?
+    private var testTimer: Task<Void, Never>?
     private lazy var videoEvents = CoreDelegateStub(onCallStateChanged: { [weak self] _, incoming, state, _ in
         guard let self else { return }
-        if incoming !== self.cameraCall { incoming.cameraEnabled = false }
-        else if state == .End || state == .Released || state == .Error { self.stopCamera() }
+        if incoming === self.cameraCall && (state == .End || state == .Released || state == .Error) { self.stopCamera() }
+        else if incoming !== self.cameraCall && (state == .IncomingReceived || state == .OutgoingInit || state == .Connected) {
+            incoming.cameraEnabled = false
+        }
+        if state == .UpdatedByRemote { self.acceptVideoUpdate(incoming) }
     })
     private var consultationDestination = ""
     private var transferDeadline = Date.distantPast
@@ -93,10 +101,11 @@ final class PhoneModel: ObservableObject {
         let nextAccount = try engine.createAccount(params: params)
         try engine.addAccount(account: nextAccount)
         engine.defaultAccount = nextAccount
+        stopMediaTests()
         core?.stop()
         try engine.start()
         try configured.apply(engine)
-        engine.videoCaptureEnabled = false
+        engine.videoCaptureEnabled = true
         engine.videoDisplayEnabled = true
         engine.videoPreviewEnabled = false
         let videoPolicy = try factory.createVideoActivationPolicy()
@@ -141,6 +150,7 @@ final class PhoneModel: ObservableObject {
         updateConsultation()
         let current = call
         state = live(current) ? current?.state ?? .Idle : .Idle
+        if state != .Idle { stopMediaTests() }
         ready = account?.state == .Ok && !applyingMedia
         let direction = current?.currentParams?.videoDirection
         let receiving = state != .Idle && !canAnswer && current?.currentParams?.videoEnabled == true
@@ -217,8 +227,16 @@ final class PhoneModel: ObservableObject {
         guard let activeCamera = cameraCall else { return }
         cameraCall = nil
         activeCamera.cameraEnabled = false
-        core?.videoCaptureEnabled = false
         cameraOn = false
+    }
+
+    private func acceptVideoUpdate(_ call: Call) {
+        guard let core, call.remoteParams?.videoEnabled == true, let answer = try? core.createCallParams(call: call) else { return }
+        let sending = cameraCall === call
+        call.cameraEnabled = sending
+        answer.videoEnabled = true
+        answer.videoDirection = sending ? .SendRecv : .RecvOnly
+        try? call.acceptUpdate(params: answer)
     }
 
     func toggleCamera() async {
@@ -235,7 +253,6 @@ final class PhoneModel: ObservableObject {
             let params = try core.createCallParams(call: call)
             if enable {
                 cameraCall = call
-                core.videoCaptureEnabled = true
                 call.cameraEnabled = true
                 cameraOn = true
             }
@@ -245,6 +262,97 @@ final class PhoneModel: ObservableObject {
         } catch {
             stopCamera()
             alert = "Não foi possível mudar o vídeo. A chamada continua por voz."
+        }
+    }
+
+    func testPlayback() {
+        guard canConfigureMedia else { return }
+        stopMediaTests()
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        let count: AVAudioFrameCount = 16000
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 32000, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count),
+              let samples = buffer.floatChannelData?[0] else { return }
+        buffer.frameLength = count
+        for i in 0..<Int(count) {
+            let fade = min(1.0, Double(min(i, Int(count) - 1 - i)) / 400)
+            samples[i] = Float(0.18 * fade * sin(2 * Double.pi * 520 * Double(i) / 32000))
+        }
+        do {
+            try audio()
+            engine.attach(player)
+            engine.connect(player, to: engine.mainMixerNode, format: format)
+            player.scheduleBuffer(buffer)
+            try engine.start()
+            speakerTest = engine
+            player.play()
+            limitMediaTest(seconds: 1)
+        } catch {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            alert = "Não foi possível reproduzir o som de teste."
+        }
+    }
+
+    func toggleMicrophoneTest() async {
+        if testingMicrophone { stopMediaTests(); return }
+        guard canConfigureMedia, let core else { return }
+        guard await AVAudioApplication.requestRecordPermission(), canConfigureMedia else {
+            alert = "Autorize o microfone para fazer o teste."
+            return
+        }
+        stopMediaTests()
+        do {
+            try audio()
+            try core.startEchoTester(rate: 16000)
+            testingMicrophone = true
+            limitMediaTest(seconds: 20)
+        } catch {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            alert = "Não foi possível iniciar o teste do microfone."
+        }
+    }
+
+    func requestCameraTest() async {
+        guard canConfigureMedia else { return }
+        guard await AVCaptureDevice.requestAccess(for: .video), canConfigureMedia else {
+            alert = "Autorize a câmera para fazer o teste."
+            return
+        }
+        stopMediaTests()
+        testingCamera = true
+        limitMediaTest(seconds: 20)
+    }
+
+    func setCameraTestView(_ view: UIView?, replacing oldView: UIView? = nil) {
+        if let oldView, cameraTestView !== oldView { return }
+        cameraTestView = view
+        core?.usePreviewWindow(yesno: view != nil)
+        core?.nativePreviewWindow = view
+        core?.videoPreviewEnabled = view != nil
+    }
+
+    func stopMediaTests() {
+        testTimer?.cancel()
+        testTimer = nil
+        if testingCamera {
+            setCameraTestView(nil)
+            testingCamera = false
+        }
+        let usedAudio = testingMicrophone || speakerTest != nil
+        if testingMicrophone { try? core?.stopEchoTester(); testingMicrophone = false }
+        speakerTest?.stop()
+        speakerTest = nil
+        if usedAudio && call == nil {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
+    private func limitMediaTest(seconds: UInt64) {
+        testTimer = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: seconds * 1_000_000_000) }
+            catch { return }
+            self?.stopMediaTests()
         }
     }
     private func endSIP() -> Bool {
@@ -463,7 +571,9 @@ struct PhoneView: View {
         .tint(Color(red: 0.54, green: 0.09, blue: 0.70))
             .preferredColorScheme(dark ? .dark : .light)
             .onAppear(perform: phone.start)
-            .onChange(of: scenePhase) { _, phase in if phase == .background { phone.stopCamera() } }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background { phone.stopCamera(); phone.stopMediaTests() }
+            }
             .onReceive(timer) { _ in
                 phone.refresh()
                 if !phone.callVisible { callPanel = "" }
@@ -706,20 +816,23 @@ struct PhoneView: View {
 
 private struct PhoneVideoView: UIViewRepresentable {
     let phone: PhoneModel
+    var preview = false
 
-    func makeCoordinator() -> PhoneModel { phone }
+    func makeCoordinator() -> Self { self }
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
         view.backgroundColor = .black
-        phone.setVideoView(view)
+        if preview { phone.setCameraTestView(view) }
+        else { phone.setVideoView(view) }
         return view
     }
 
     func updateUIView(_ view: UIView, context: Context) {}
 
-    static func dismantleUIView(_ view: UIView, coordinator: PhoneModel) {
-        coordinator.setVideoView(nil, replacing: view)
+    static func dismantleUIView(_ view: UIView, coordinator: Self) {
+        if coordinator.preview { coordinator.phone.setCameraTestView(nil, replacing: view) }
+        else { coordinator.phone.setVideoView(nil, replacing: view) }
     }
 }
 
@@ -748,6 +861,22 @@ private struct MediaForm: View {
                     device("Microfone", $draft.input, capture: true)
                     device("Alto-falante", $draft.output, capture: false)
                     device("Dispositivo de toque", $draft.ringing, capture: false)
+                    Button("Testar alto-falante") { phone.testPlayback() }
+                    Button(phone.testingMicrophone ? "Encerrar teste do microfone" : "Testar microfone") {
+                        Task { await phone.toggleMicrophoneTest() }
+                    }
+                    if phone.testingMicrophone {
+                        Text("Fale normalmente e ouça sua voz. Use fones ou reduza o volume.")
+                            .font(.footnote)
+                    }
+                    Button(phone.testingCamera ? "Encerrar teste da câmera" : "Testar câmera") {
+                        if phone.testingCamera { phone.stopMediaTests() }
+                        else { Task { await phone.requestCameraTest() } }
+                    }
+                    if phone.testingCamera {
+                        PhoneVideoView(phone: phone, preview: true).frame(minHeight: 220)
+                            .accessibilityLabel("Prévia local da câmera")
+                    }
                 }
                 Section("Telefonia e rede") {
                     options("Transporte SIP", $draft.transport, PhoneMedia.protocolLabels)
@@ -760,7 +889,7 @@ private struct MediaForm: View {
                 Section("Sobre") {
                     Link("Política de privacidade", destination: URL(string: "https://new-pabx.nuvemjti.com.br/privacidade-softphone.html")!)
                 }
-            }.navigationTitle("Configurações")
+            }.navigationTitle("Configurações").onDisappear { phone.stopMediaTests() }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {

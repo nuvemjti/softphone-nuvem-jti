@@ -21,7 +21,7 @@ $light=(Resolve-Path (Join-Path $assets 'logo-light.png')).Path
 $dark=(Resolve-Path (Join-Path $assets 'logo-dark.png')).Path
 $sources=Get-ChildItem $windows -Filter '*.cs' | Where-Object Name -ne 'Installer.cs' | Select-Object -ExpandProperty FullName
 $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-& $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$app" "/resource:$icon,phone-icon.ico" "/resource:$light,logo-light.png" "/resource:$dark,logo-dark.png" /reference:System.Windows.Forms.dll,System.Drawing.dll,System.Web.dll,System.Web.Extensions.dll,System.Security.dll,System.Net.Http.dll @sources
+& $csc /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$app" "/resource:$icon,phone-icon.ico" "/resource:$light,logo-light.png" "/resource:$dark,logo-dark.png" /reference:System.Windows.Forms.dll,System.Drawing.dll,System.Web.dll,System.Web.Extensions.dll,System.Security.dll,System.Net.Http.dll @sources
 if($LASTEXITCODE){throw 'Falha ao gerar o executável compartilhado.'}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'app.exe.config') -Destination "$app.config"
 Copy-Item -LiteralPath $sourceIcon -Destination (Join-Path $Output 'application.png')

@@ -5,6 +5,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -33,8 +35,11 @@ import org.linphone.core.Call;
 import org.linphone.core.CallLog;
 import org.linphone.core.Factory;
 import org.linphone.core.RegistrationState;
+import org.linphone.mediastream.video.capture.CaptureTextureView;
 
 public final class PhoneActivity extends Activity {
+    private static final int CAMERA_CALL_PERMISSION = 23, CAMERA_TEST_PERMISSION = 24,
+        MICROPHONE_TEST_PERMISSION = 25, NOTIFICATION_PERMISSION = 26;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final SipSession sip = SipSession.INSTANCE;
     private Call answerOnPermission;
@@ -53,6 +58,9 @@ public final class PhoneActivity extends Activity {
     private org.linphone.core.Core videoRenderer;
     private Call pendingCameraPermission;
     private AlertDialog visibleDialog;
+    private AlertDialog mediaTestDialog;
+    private Runnable releaseMediaTest;
+    private ToneGenerator speakerTest;
     private final Button[] tabs = new Button[4];
     private int selectedTab;
     private boolean dark, showingCall;
@@ -185,6 +193,9 @@ public final class PhoneActivity extends Activity {
         addTitle(preferences, "Configurações");
         addText(preferences, "Ajuste o áudio e as opções de telefonia do ramal.");
         button(preferences, "Dispositivos, transporte SIP, codecs e DTMF", this::settings);
+        button(preferences, "Testar alto-falante", this::testSpeaker);
+        button(preferences, "Testar microfone", () -> requestMediaTest(false));
+        button(preferences, "Testar câmera", () -> requestMediaTest(true));
         addGain(preferences, "Volume de quem eu ouço", false);
         addGain(preferences, "Volume do meu microfone", true);
         addText(preferences, "Leia o QR Code do ramal com a câmera para ativar a conta.");
@@ -473,7 +484,14 @@ public final class PhoneActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(requestCode, permissions, grants);
-        if (requestCode == 23) {
+        if (requestCode == NOTIFICATION_PERMISSION) return;
+        if (requestCode == MICROPHONE_TEST_PERMISSION || requestCode == CAMERA_TEST_PERMISSION) {
+            if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED)
+                showMediaTest(requestCode == CAMERA_TEST_PERMISSION);
+            else message("Autorize o acesso ao dispositivo para fazer o teste.");
+            return;
+        }
+        if (requestCode == CAMERA_CALL_PERMISSION) {
             Call call = pendingCameraPermission;
             pendingCameraPermission = null;
             if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) changeCamera(call);
@@ -500,7 +518,7 @@ public final class PhoneActivity extends Activity {
             changeCamera(call);
         } else {
             pendingCameraPermission = call;
-            requestPermissions(new String[]{Manifest.permission.CAMERA}, 23);
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_CALL_PERMISSION);
         }
     }
 
@@ -515,13 +533,16 @@ public final class PhoneActivity extends Activity {
         if (videoRenderer != null && videoRenderer == sip.core) videoRenderer.setNativeVideoWindowId(null);
         remoteVideo.setVisibility(engine == null ? View.GONE : View.VISIBLE);
         videoRenderer = engine;
-        if (videoRenderer != null) videoRenderer.setNativeVideoWindowId(remoteVideo);
+        if (engine != null) remoteVideo.post(() -> {
+            if (videoRenderer == engine && sip.core == engine) engine.setNativeVideoWindowId(remoteVideo);
+        });
     }
 
     private void placeCall(String destination) {
         if (sip.core == null || current() != null) return;
         if (!PhoneService.allowMicrophone()) { message("O serviço de telefonia ainda está iniciando."); return; }
-        sip.core.invite(destination);
+        sip.prepareCallAudio();
+        if (sip.core.invite(destination) == null) sip.finishCallAudio();
     }
 
     private void answer(Call call) {
@@ -535,7 +556,8 @@ public final class PhoneActivity extends Activity {
     private void accept(Call call) {
         if (!SipSession.live(call) || !SipSession.isIncoming(call.getState())) return;
         if (!PhoneService.allowMicrophone()) { message("O serviço de telefonia ainda está iniciando."); return; }
-        call.accept();
+        sip.prepareCallAudio();
+        if (call.accept() != 0) sip.finishCallAudio();
     }
 
     private String destination() { return addressFor(number.getText().toString()); }
@@ -565,6 +587,7 @@ public final class PhoneActivity extends Activity {
         if (!SipSession.live(call)) call = null;
         if (call == null && SipSession.live(sip.original)) call = sip.original;
         boolean callVisible = call != null;
+        if (callVisible) stopMediaTests();
         if (showingCall != callVisible) showCall(callVisible);
         showRemoteVideo(sip.receivingVideo(call) && !SipSession.isIncoming(call.getState()));
         status.setText(applyingMedia ? "Verificando o registro SIP…" : sip.extension == null ? "Ramal não configurado"
@@ -690,6 +713,7 @@ public final class PhoneActivity extends Activity {
     }
     @Override protected void onStop() {
         ui.removeCallbacks(refresh);
+        stopMediaTests();
         sip.stopCamera();
         showRemoteVideo(false);
         super.onStop();
@@ -716,7 +740,96 @@ public final class PhoneActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
             || getPreferences(MODE_PRIVATE).getBoolean("notifications-asked", false)) return;
         getPreferences(MODE_PRIVATE).edit().putBoolean("notifications-asked", true).apply();
-        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 23);
+        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION);
+    }
+
+    private void stopMediaTests() {
+        if (mediaTestDialog != null) {
+            AlertDialog active = mediaTestDialog;
+            finishMediaTest(active);
+            active.dismiss();
+        }
+        if (speakerTest != null) {
+            speakerTest.release();
+            speakerTest = null;
+        }
+    }
+
+    private void finishMediaTest(AlertDialog dialog) {
+        if (mediaTestDialog != dialog) return;
+        mediaTestDialog = null;
+        Runnable release = releaseMediaTest;
+        releaseMediaTest = null;
+        if (release != null) release.run();
+    }
+
+    private void testSpeaker() {
+        if (current() != null) { message("Finalize a chamada para testar o áudio."); return; }
+        stopMediaTests();
+        try {
+            ToneGenerator tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 60);
+            speakerTest = tone;
+            if (!tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 750)) {
+                stopMediaTests();
+                message("Não foi possível reproduzir o som de teste.");
+                return;
+            }
+            ui.postDelayed(() -> { if (speakerTest == tone) stopMediaTests(); }, 900);
+        } catch (RuntimeException error) { message("Não foi possível reproduzir o som de teste."); }
+    }
+
+    private void requestMediaTest(boolean cameraTest) {
+        String permission = cameraTest ? Manifest.permission.CAMERA : Manifest.permission.RECORD_AUDIO;
+        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) showMediaTest(cameraTest);
+        else requestPermissions(new String[]{permission}, cameraTest ? CAMERA_TEST_PERMISSION : MICROPHONE_TEST_PERMISSION);
+    }
+
+    private void showMediaTest(boolean cameraTest) {
+        org.linphone.core.Core engine = sip.core;
+        if (engine == null || current() != null) {
+            message("Ative o ramal e deixe a linha livre para fazer o teste.");
+            return;
+        }
+        stopMediaTests();
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+            .setTitle(cameraTest ? "Teste de câmera" : "Teste de microfone")
+            .setPositiveButton("Encerrar teste", null);
+        CaptureTextureView preview = cameraTest ? new CaptureTextureView(this) : null;
+        if (cameraTest) {
+            if (!sip.selectCamera()) { message("Nenhuma câmera disponível no aparelho."); return; }
+            FrameLayout surface = new FrameLayout(this);
+            surface.addView(preview, new FrameLayout.LayoutParams(-1, design.dp(240)));
+            builder.setView(surface);
+        } else {
+            builder.setMessage("Fale normalmente e ouça sua voz. Para evitar retorno, use fones ou reduza o volume.");
+        }
+        AlertDialog dialog = builder.create();
+        mediaTestDialog = dialog;
+        releaseMediaTest = () -> {
+            if (sip.core != engine) return;
+            if (cameraTest) {
+                engine.setVideoPreviewEnabled(false);
+                engine.setNativePreviewWindowId(null);
+                engine.usePreviewWindow(false);
+            } else {
+                engine.stopEchoTester();
+            }
+        };
+        dialog.setOnDismissListener(event -> finishMediaTest(dialog));
+        dialog.show();
+        if (cameraTest) {
+            preview.post(() -> {
+                if (mediaTestDialog != dialog || sip.core != engine || current() != null) return;
+                engine.usePreviewWindow(true);
+                engine.setNativePreviewWindowId(preview);
+                engine.setVideoPreviewEnabled(true);
+            });
+        } else if (engine.startEchoTester(16000) < 0) {
+            dialog.dismiss();
+            message("Não foi possível iniciar o teste do microfone.");
+            return;
+        }
+        ui.postDelayed(() -> { if (mediaTestDialog == dialog) dialog.dismiss(); }, 20000);
     }
 
     private void addGain(LinearLayout parent, String label, boolean microphone) {

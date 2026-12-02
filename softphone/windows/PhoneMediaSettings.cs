@@ -35,8 +35,10 @@ internal sealed partial class Phone
         PlaceSetting(audio, MakeField("Dispositivo de toque", ring), 2);
         audio.Controls.Add(MakeField("Volume de escuta (dB)", ear), 0, 3);
         audio.Controls.Add(MakeField("Ganho do microfone (dB)", mic), 1, 3);
-        PlaceSetting(audio, EqualButtons(ButtonFor("Testar saída aplicada", sip.TestPlayback, 0),
-            ButtonFor("Atualizar dispositivos", () => { sip.ReloadDevices(); FillDevices(); }, 0)), 4);
+        PlaceSetting(audio, EqualButtons(ButtonFor("Testar alto-falante", sip.TestPlayback, 0),
+            ButtonFor("Testar microfone", () => ShowMediaTest(false), 0)), 4);
+        PlaceSetting(audio, EqualButtons(ButtonFor("Testar câmera", () => ShowMediaTest(true), 0),
+            ButtonFor("Atualizar dispositivos", () => { sip.ReloadDevices(); FillDevices(); }, 0)), 5);
         sipProtocol.Items.AddRange(ProtocolLabels);
         codecs.Items.AddRange(new object[] { "Padrão", "Compatibilidade · G.711 A-law, μ-law", "HD · Opus, G.711 A-law, μ-law" });
         dtmf.Items.AddRange(new object[] { "Padrão", "RFC 4733 · RTP", "SIP INFO", "RTP com fallback SIP INFO" });
@@ -51,6 +53,52 @@ internal sealed partial class Phone
         settingsFooter.Controls.Add(EqualButtons(saveMedia), 0, 0);
         settingsFooter.Controls.Add(appliedMedia, 0, 1);
         FillMedia();
+    }
+
+    private void ShowMediaTest(bool cameraTest)
+    {
+        using (var dialog = new Form { Text = cameraTest ? "Teste de câmera" : "Teste de microfone",
+            ClientSize = new Size(370, cameraTest ? 310 : 130), StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+            ShowInTaskbar = false })
+        using (var pulse = new Timer { Interval = 150 })
+        {
+            var guidance = new Label { Dock = DockStyle.Top, Height = 56, Padding = new Padding(12),
+                Text = cameraTest ? "Confira sua imagem. O vídeo fica neste computador."
+                    : "Fale normalmente para ouvir sua voz. Para evitar retorno, use fones ou reduza o volume." };
+            var stop = new Button { Text = "Encerrar teste", DialogResult = DialogResult.Cancel, Dock = DockStyle.Bottom, Height = 38 };
+            var surface = new Panel { Dock = DockStyle.Fill, BackColor = Color.Black };
+            if (cameraTest) dialog.Controls.Add(surface);
+            dialog.Controls.Add(guidance);
+            dialog.Controls.Add(stop);
+            dialog.CancelButton = stop;
+            var until = DateTime.UtcNow.AddSeconds(20);
+            pulse.Tick += (sender, args) => { if (sip.CallState != 0 || DateTime.UtcNow >= until) dialog.Close(); };
+            Exception failure = null;
+            dialog.Shown += (sender, args) => {
+                try
+                {
+                    if (cameraTest) sip.StartCameraTest(surface.Handle);
+                    else sip.StartMicrophoneTest();
+                    pulse.Start();
+                }
+                catch (Exception error) { failure = error; dialog.Close(); }
+            };
+            dialog.FormClosing += (sender, args) => {
+                if (cameraTest) sip.StopCameraTest();
+                else sip.StopMicrophoneTest();
+            };
+            try
+            {
+                dialog.ShowDialog(this);
+                if (failure != null) throw failure;
+            }
+            finally
+            {
+                if (cameraTest) sip.StopCameraTest();
+                else sip.StopMicrophoneTest();
+            }
+        }
     }
 
     private static TableLayoutPanel SettingsGrid(params int[] heights)

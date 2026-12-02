@@ -24,8 +24,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: br.com.nuvemjti.softphone
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "0.4.7"
-        CURRENT_PROJECT_VERSION: "13"
+        MARKETING_VERSION: "0.4.8"
+        CURRENT_PROJECT_VERSION: "14"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: Generated/Info.plist
@@ -44,8 +44,8 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes: [audio]
-        NSMicrophoneUsageDescription: O microfone é usado nas chamadas do seu ramal.
-        NSCameraUsageDescription: A câmera envia vídeo quando você a liga durante uma chamada.
+        NSMicrophoneUsageDescription: O microfone é usado nas chamadas e no teste local de áudio.
+        NSCameraUsageDescription: A câmera é usada no teste local e no vídeo que você ativa durante a chamada.
         CFBundleURLTypes:
           - CFBundleURLName: br.com.nuvemjti.softphone.activate
             CFBundleURLSchemes: [nuvemjti]
