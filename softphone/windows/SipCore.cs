@@ -171,7 +171,11 @@ internal sealed partial class SipCore : IDisposable
         if (progress != null) progress("Iniciando Core");
         if (linphone_core_start(core) != 0) throw new InvalidOperationException("O motor SIP não iniciou.");
         ConfigureMedia(preferences);
+#if VOICE_ONLY
+        DisableVideo(factory);
+#else
         ConfigureVideo(factory);
+#endif
         if (progress != null) progress("Configurando conta");
         targetDomain = profile.Server + ":" + port + ";transport=" + transport;
         IntPtr identity = linphone_factory_create_address(factory, "sip:" + profile.Username + "@" + profile.Server);
