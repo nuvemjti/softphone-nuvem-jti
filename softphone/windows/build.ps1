@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)] [string] $Wix,
     [version] $Version = '0.4.5',
     [switch] $VoiceOnly,
+    [string] $VideoRuntime,
     [string] $SignTool,
     [ValidatePattern('^[a-fA-F0-9]{40}$')] [string] $SigningThumbprint,
     [uri] $TimestampUrl,
@@ -38,6 +39,15 @@ function Set-ReleaseSignature([string] $File) {
 $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 $Sdk = (Resolve-Path -LiteralPath $Sdk).Path
 if (!(Test-Path -LiteralPath (Join-Path $Sdk 'bin/liblinphone.dll'))) { throw 'SDK x64 da Liblinphone ausente.' }
+if (!$VoiceOnly) {
+    if (!$VideoRuntime) { throw 'Informe -VideoRuntime com libEGL.dll, libGLESv2.dll e LICENSE da distribuição gráfica x64.' }
+    $VideoRuntime = (Resolve-Path -LiteralPath $VideoRuntime).Path
+    foreach ($file in @('libEGL.dll', 'libGLESv2.dll', 'LICENSE')) {
+        if (!(Test-Path -LiteralPath (Join-Path $VideoRuntime $file) -PathType Leaf)) {
+            throw "Dependência de vídeo ausente em VideoRuntime: $file"
+        }
+    }
+}
 $null = New-Item -ItemType Directory -Force -Path $Output
 $Output = (Resolve-Path -LiteralPath $Output).Path
 $stage = Join-Path $Output ('payload-' + [Guid]::NewGuid().ToString('N'))
@@ -46,6 +56,8 @@ $bin = Join-Path $stage 'bin'
 $null = New-Item -ItemType Directory -Path $bin
 $app = Join-Path $bin 'NuvemJTi.Softphone.exe'
 $setup = Join-Path $Output "NuvemJTi-Softphone-$Version-x64.msi"
+$versionSource = Join-Path $stage 'BuildVersion.cs'
+Set-Content -LiteralPath $versionSource -Encoding ascii -Value "[assembly: System.Reflection.AssemblyInformationalVersion(`"$Version`")]"
 
 $sources = Get-ChildItem $PSScriptRoot -Filter '*.cs' | Where-Object Name -ne 'Installer.cs' | Select-Object -ExpandProperty FullName
 $light = (Resolve-Path (Join-Path $PSScriptRoot '../assets/logo-light.png')).Path
@@ -53,12 +65,23 @@ $dark = (Resolve-Path (Join-Path $PSScriptRoot '../assets/logo-dark.png')).Path
 $icon = (Resolve-Path (Join-Path $PSScriptRoot 'app.ico')).Path
 $features = @()
 if ($VoiceOnly) { $features += '/define:VOICE_ONLY' }
-& $csc /nologo /codepage:65001 /platform:x64 /target:winexe /optimize+ "/out:$app" "/win32icon:$icon" "/resource:$light,logo-light.png" "/resource:$dark,logo-dark.png" '/reference:System.Windows.Forms.dll,System.Drawing.dll,System.Web.dll,System.Web.Extensions.dll,System.Security.dll,System.Net.Http.dll' @features @sources
+& $csc /nologo /codepage:65001 /platform:x64 /target:winexe /optimize+ "/out:$app" "/win32icon:$icon" "/resource:$light,logo-light.png" "/resource:$dark,logo-dark.png" '/reference:System.Windows.Forms.dll,System.Drawing.dll,System.Web.dll,System.Web.Extensions.dll,System.Security.dll,System.Net.Http.dll' @features @sources $versionSource
 if ($LASTEXITCODE) { throw 'Falha na compilação do cliente Windows.' }
 if ($signingRequested) { Set-ReleaseSignature $app }
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../assets/camera-off.jpg') -Destination $bin
 Get-ChildItem -LiteralPath (Join-Path $Sdk 'bin') -Filter '*.dll' -File |
     Where-Object { $_.Name -notmatch '^(Qt|liblinphone\+\+|crashpad)' } |
     Copy-Item -Destination $bin
+if (!$VoiceOnly) {
+    foreach ($file in @('libEGL.dll', 'libGLESv2.dll')) {
+        Copy-Item -LiteralPath (Join-Path $VideoRuntime $file) -Destination $bin
+    }
+    Copy-Item -LiteralPath (Join-Path $VideoRuntime 'LICENSE') -Destination (Join-Path $bin 'video-runtime-license.txt')
+    $notices = Join-Path $VideoRuntime 'LICENSES.chromium.html'
+    if (Test-Path -LiteralPath $notices -PathType Leaf) {
+        Copy-Item -LiteralPath $notices -Destination (Join-Path $bin 'video-runtime-notices.html')
+    }
+}
 $media = Join-Path $stage 'lib/mediastreamer/plugins'
 $null = New-Item -ItemType Directory -Force -Path $media
 Get-ChildItem -Path (Join-Path $Sdk 'lib/mediastreamer/plugins/*.dll') |

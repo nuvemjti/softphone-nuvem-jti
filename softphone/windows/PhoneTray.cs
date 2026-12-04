@@ -1,4 +1,6 @@
 using System;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 
 internal sealed partial class Phone
@@ -7,9 +9,19 @@ internal sealed partial class Phone
     private ContextMenuStrip trayMenu;
     private int previousCallState;
     private bool exitRequested;
+    private bool topMostBeforeRinging;
+    private EventWaitHandle exitSignal, openSignal;
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr window);
 
     private void EnableTray()
     {
+        if (!IsLinux)
+        {
+            exitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, PhoneInstance.ExitEventName);
+            openSignal = new EventWaitHandle(false, EventResetMode.AutoReset, PhoneInstance.OpenEventName);
+        }
         trayMenu = new ContextMenuStrip();
         trayMenu.Items.Add("Abrir Softphone", null, (sender, e) => RestoreFromTray());
         trayMenu.Items.Add("Sair", null, (sender, e) => {
@@ -19,7 +31,18 @@ internal sealed partial class Phone
         tray = new NotifyIcon { Icon = Icon, Text = "Softphone Nuvem JTi", ContextMenuStrip = trayMenu, Visible = true };
         tray.DoubleClick += (sender, e) => RestoreFromTray();
         Resize += (sender, e) => { if (WindowState == FormWindowState.Minimized) Hide(); };
-        VisibleChanged += (sender, e) => { if (!Visible) sip.StopCamera(); };
+    }
+
+    private bool HandleInstanceSignals()
+    {
+        if (exitSignal != null && exitSignal.WaitOne(0))
+        {
+            exitRequested = true;
+            Close();
+            return true;
+        }
+        if (openSignal != null && openSignal.WaitOne(0)) RestoreFromTray();
+        return false;
     }
 
     private void CloseToTray(object sender, FormClosingEventArgs e)
@@ -31,8 +54,8 @@ internal sealed partial class Phone
 
     private void RestoreFromTray()
     {
-        Show();
-        WindowState = FormWindowState.Normal;
+        if (!Visible) Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         Activate();
     }
 
@@ -42,16 +65,24 @@ internal sealed partial class Phone
         string tooltip = "Nuvem JTi · " + status;
         if (tooltip.Length > 63) tooltip = tooltip.Substring(0, 63);
         if (tray.Text != tooltip) tray.Text = tooltip;
-        if (state == SipCore.Incoming && previousCallState != state && !Visible)
+        if (state == SipCore.Incoming && previousCallState != state)
         {
             OpenPage(0);
             RestoreFromTray();
+            topMostBeforeRinging = TopMost;
+            TopMost = true;
+            BringToFront();
+            if (!IsLinux) SetForegroundWindow(Handle);
         }
+        else if (previousCallState == SipCore.Incoming && state != SipCore.Incoming)
+            TopMost = topMostBeforeRinging;
         previousCallState = state;
     }
 
     private void ReleaseTray()
     {
+        if (exitSignal != null) exitSignal.Dispose();
+        if (openSignal != null) openSignal.Dispose();
         if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
         if (trayMenu != null) trayMenu.Dispose();
     }

@@ -11,6 +11,7 @@ internal sealed class PhonePreferences
     public string Capture { get; set; }
     public string Playback { get; set; }
     public string Ringer { get; set; }
+    public string Camera { get; set; }
     public int EarGain { get; set; }
     public int MicGain { get; set; }
 

@@ -7,7 +7,9 @@ using System.Text;
 
 internal sealed partial class SipCore : IDisposable
 {
-    internal const int Incoming = 1, Connected = 7, Active = 8, Paused = 10;
+    internal const int Incoming = 1, OutgoingInit = 3, OutgoingProgress = 4, OutgoingRinging = 5, OutgoingEarlyMedia = 6;
+    internal const int Connected = 7, Active = 8, Paused = 10;
+    private const int IncomingEarlyMedia = 17;
     private const int Error = 13, End = 14, Released = 19;
     private const string Dll = "liblinphone.dll";
     private const CallingConvention Cdecl = CallingConvention.Cdecl;
@@ -32,6 +34,10 @@ internal sealed partial class SipCore : IDisposable
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_address_unref(IntPtr address);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_core_set_root_ca(IntPtr core, string path);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_start(IntPtr core);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern IntPtr linphone_core_create_nat_policy(IntPtr engine);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_nat_policy_enable_ice(IntPtr policy, byte enabled);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_core_set_nat_policy(IntPtr engine, IntPtr policy);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_nat_policy_unref(IntPtr policy);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_core_iterate(IntPtr core);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_core_stop(IntPtr core);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_core_unref(IntPtr core);
@@ -90,7 +96,14 @@ internal sealed partial class SipCore : IDisposable
 
     internal static string Version { get { return Marshal.PtrToStringAnsi(linphone_core_get_version()); } }
     internal int Registration { get { return account == IntPtr.Zero ? 0 : linphone_account_get_state(account); } }
-    internal int CallState { get { return Call == IntPtr.Zero ? 0 : linphone_call_get_state(Call); } }
+    internal int CallState
+    {
+        get
+        {
+            int state = Call == IntPtr.Zero ? 0 : linphone_call_get_state(Call);
+            return state == IncomingEarlyMedia ? Incoming : state;
+        }
+    }
     internal string Remote
     {
         get
@@ -134,6 +147,7 @@ internal sealed partial class SipCore : IDisposable
         string transport = preferences.Protocol == "" ? profile.Transport : preferences.Protocol;
         int port = preferences.Protocol == "" ? profile.Port : preferences.Port;
         Dispose();
+        preferredCamera = preferences.Camera;
         string baseDir = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".."));
         bool linux = Environment.OSVersion.Platform == PlatformID.Unix;
         if (!linux) Environment.CurrentDirectory = baseDir;
@@ -170,7 +184,9 @@ internal sealed partial class SipCore : IDisposable
         if (File.Exists(ca)) linphone_core_set_root_ca(core, ca);
         if (progress != null) progress("Iniciando Core");
         if (linphone_core_start(core) != 0) throw new InvalidOperationException("O motor SIP não iniciou.");
-        ConfigureMedia(preferences);
+        videoIceEnabled = string.Equals(profile.Server, "new-pabx.nuvemjti.com.br", StringComparison.OrdinalIgnoreCase)
+            && EnableMediaIce();
+        ConfigureMedia(preferences, transport);
 #if VOICE_ONLY
         DisableVideo(factory);
 #else
@@ -205,11 +221,29 @@ internal sealed partial class SipCore : IDisposable
         }
     }
 
+    private bool EnableMediaIce()
+    {
+        try
+        {
+            var policy = linphone_core_create_nat_policy(core);
+            if (policy == IntPtr.Zero) return false;
+            try
+            {
+                linphone_nat_policy_enable_ice(policy, 1);
+                linphone_core_set_nat_policy(core, policy);
+                return true;
+            }
+            finally { linphone_nat_policy_unref(policy); }
+        }
+        catch (EntryPointNotFoundException) { return false; }
+    }
+
     internal void Tick()
     {
         if (core == IntPtr.Zero) return;
         linphone_core_iterate(core);
         if (CallState != 0) { StopMicrophoneTest(); StopCameraTest(); }
+        if (VideoAvailable) RecoverRemoteVideo();
         if (!Consulting) return;
         if (finishing)
         {
@@ -346,7 +380,10 @@ internal sealed partial class SipCore : IDisposable
         ResetConsultation(null);
         if (account != IntPtr.Zero) { linphone_account_unref(account); account = IntPtr.Zero; }
         if (core != IntPtr.Zero) { linphone_core_stop(core); linphone_core_unref(core); core = IntPtr.Zero; }
+        FreeVideoDisplays();
         RemovePlaybackTest();
         videoCallState = null;
+        videoFrameDecoded = null;
+        ResetVideoProbe(IntPtr.Zero);
     }
 }

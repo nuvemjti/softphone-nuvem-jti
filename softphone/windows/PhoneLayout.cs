@@ -66,13 +66,20 @@ internal sealed partial class Phone
     {
         var settings = Table(1, 4);
         settings.Padding = new Padding(3, 0, 3, 0);
-        settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+        settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 66));
         settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         settings.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 79));
         var title = TextLabel("Configurações", 17);
         title.Margin = new Padding(1, 8, 0, 0);
-        settings.Controls.Add(title, 0, 0);
+        var heading = Table(1, 2);
+        heading.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+        heading.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        heading.Controls.Add(title, 0, 0);
+        var version = TextLabel("Versão " + Application.ProductVersion);
+        version.Margin = new Padding(1, 0, 0, 0);
+        heading.Controls.Add(version, 0, 1);
+        settings.Controls.Add(heading, 0, 0);
 
         string[] names = { "Áudio", "Telefonia e rede", "Conta" };
         for (int i = 0; i < names.Length; i++)
@@ -88,7 +95,7 @@ internal sealed partial class Phone
         settingsFooter.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
         settingsFooter.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         settings.Controls.Add(settingsFooter, 0, 3);
-        var audio = SettingsGrid(50, 50, 50, 50, 42, 42);
+        var audio = SettingsGrid(50, 50, 50, 50, 42, 50, 42);
         var phone = SettingsGrid(50, 50, 50);
         settingsPages[0] = audio;
         settingsPages[1] = phone;

@@ -37,22 +37,25 @@ struct PhoneMedia: Codable {
             && Self.dtmfLabels.indices.contains(dtmf) && (1...65535).contains(port)
     }
 
+    func selectedTransport(_ account: SIPProfile) -> String {
+        transport == 0 ? account.transport : Self.protocols[transport]
+    }
+
     func uri(_ account: SIPProfile) -> String {
-        let selected = transport == 0 ? account.transport : Self.protocols[transport]
-        return "\(account.server):\(transport == 0 ? account.port : port);transport=\(selected)"
+        "\(account.server):\(transport == 0 ? account.port : port);transport=\(selectedTransport(account))"
     }
 
     static func supports(_ device: AudioDevice, capture: Bool) -> Bool {
         device.capabilities.rawValue & (capture ? 1 : 2) != 0
     }
 
-    func apply(_ engine: Core) throws {
+    func apply(_ engine: Core, transport: String) throws {
         guard valid else { throw EnrollmentError.invalidProfile }
         if dtmf != 0 {
             engine.useRfc2833ForDtmf = dtmf != 2
             engine.useInfoForDtmf = dtmf != 1
         }
-        if codec != 0 {
+        if codec != 0 || transport == "udp" {
             let priority = codec == 2 ? ["OPUS", "PCMA", "PCMU"] : ["PCMA", "PCMU"]
             func rank(_ value: PayloadType) -> Int { priority.firstIndex(of: value.mimeType.uppercased()) ?? priority.count }
             let supported = engine.audioPayloadTypes

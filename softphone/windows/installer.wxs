@@ -8,7 +8,6 @@
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="PhoneIcon" SourceFile="$(var.PhoneIcon)" />
     <Property Id="ARPPRODUCTICON" Value="PhoneIcon" />
-    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
         <Directory Id="VendorFolder" Name="Nuvem JTi">

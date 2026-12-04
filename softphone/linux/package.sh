@@ -3,13 +3,15 @@ set -euo pipefail
 
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 out=$(realpath -m -- "${1:?Indique o diretório de saída}")
-version=0.4.9
+version=0.4.30
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
+umask 022
 root="$scratch/root"
 mkdir -p "$out" "$root/DEBIAN"
 install -Dm644 "$source_dir/NuvemJTi.Softphone.exe" "$root/opt/nuvemjti-softphone/bin/NuvemJTi.Softphone.exe"
 install -Dm644 "$source_dir/NuvemJTi.Softphone.exe.config" "$root/opt/nuvemjti-softphone/bin/NuvemJTi.Softphone.exe.config"
+install -Dm644 "$source_dir/camera-off.jpg" "$root/opt/nuvemjti-softphone/bin/camera-off.jpg"
 install -Dm755 "$source_dir/nuvemjti-softphone" "$root/usr/bin/nuvemjti-softphone"
 install -Dm644 "$source_dir/nuvemjti-softphone.desktop" "$root/usr/share/applications/nuvemjti-softphone.desktop"
 install -Dm644 "$source_dir/application.png" "$root/usr/share/icons/hicolor/256x256/apps/nuvemjti-softphone.png"

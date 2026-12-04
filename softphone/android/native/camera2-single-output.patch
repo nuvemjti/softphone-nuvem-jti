@@ -1,0 +1,62 @@
+diff --git a/msandroidcamera2/android-camera2-capture.cpp b/msandroidcamera2/android-camera2-capture.cpp
+index 1c6e23d..0a20c08 100644
+--- a/msandroidcamera2/android-camera2-capture.cpp
++++ b/msandroidcamera2/android-camera2-capture.cpp
+@@ -483 +483,5 @@ static void android_camera2_check_configuration_ok(AndroidCamera2Context *d) {
+-	if (d->surface == nullptr) {
++	// Call preview surfaces are fed by the media graph. TextureViews still
++	// request the direct Camera2 preview used by the standalone preview.
++	JNIEnv *env = ms_get_jni_env();
++	const bool previewFromMediaGraph = env->IsInstanceOf(d->nativeWindowId, d->surfaceClass);
++	if (d->surface == nullptr && !previewFromMediaGraph) {
+@@ -622,4 +626,7 @@ static void android_camera2_capture_start(AndroidCamera2Context *d) {
+-	camera_status = ACameraOutputTarget_create(d->nativeWindow, &d->cameraPreviewOutputTarget);
+-	if (camera_status != ACAMERA_OK) {
+-		ms_error("[Camera2 Capture] Failed to create output target, error is %s", android_camera2_status_to_string(camera_status));
+-	}
++	if (d->nativeWindow != nullptr) {
++		camera_status = ACameraOutputTarget_create(d->nativeWindow, &d->cameraPreviewOutputTarget);
++		if (camera_status != ACAMERA_OK) {
++			ms_error("[Camera2 Capture] Failed to create output target, error is %s", android_camera2_status_to_string(camera_status));
++			android_camera2_retry_capture_start_once_in_case_of_error(d);
++			return;
++		}
+@@ -627,4 +634,6 @@ static void android_camera2_capture_start(AndroidCamera2Context *d) {
+-	camera_status = ACaptureRequest_addTarget(d->capturePreviewRequest, d->cameraPreviewOutputTarget);
+-	if (camera_status != ACAMERA_OK) {
+-		ms_error("[Camera2 Capture] Failed to add output target to capture request, error is %s", android_camera2_status_to_string(camera_status));
+-	}
++		camera_status = ACaptureRequest_addTarget(d->capturePreviewRequest, d->cameraPreviewOutputTarget);
++		if (camera_status != ACAMERA_OK) {
++			ms_error("[Camera2 Capture] Failed to add output target to capture request, error is %s", android_camera2_status_to_string(camera_status));
++			android_camera2_retry_capture_start_once_in_case_of_error(d);
++			return;
++		}
+@@ -632,4 +641,6 @@ static void android_camera2_capture_start(AndroidCamera2Context *d) {
+-	camera_status = ACaptureSessionOutput_create(d->nativeWindow, &d->sessionPreviewOutput);
+-	if (camera_status != ACAMERA_OK) {
+-		ms_error("[Camera2 Capture] Failed to create capture session output, error is %s", android_camera2_status_to_string(camera_status));
+-	}
++		camera_status = ACaptureSessionOutput_create(d->nativeWindow, &d->sessionPreviewOutput);
++		if (camera_status != ACAMERA_OK) {
++			ms_error("[Camera2 Capture] Failed to create capture session output, error is %s", android_camera2_status_to_string(camera_status));
++			android_camera2_retry_capture_start_once_in_case_of_error(d);
++			return;
++		}
+@@ -637,3 +648,8 @@ static void android_camera2_capture_start(AndroidCamera2Context *d) {
+-	camera_status = ACaptureSessionOutputContainer_add(d->captureSessionOutputContainer, d->sessionPreviewOutput);
+-	if (camera_status != ACAMERA_OK) {
+-		ms_error("[Camera2 Capture] Failed to add capture session output to container, error is %s", android_camera2_status_to_string(camera_status));
++		camera_status = ACaptureSessionOutputContainer_add(d->captureSessionOutputContainer, d->sessionPreviewOutput);
++		if (camera_status != ACAMERA_OK) {
++			ms_error("[Camera2 Capture] Failed to add capture session output to container, error is %s", android_camera2_status_to_string(camera_status));
++			android_camera2_retry_capture_start_once_in_case_of_error(d);
++			return;
++		}
++	} else {
++		ms_warning("[Camera2 Capture] Single ImageReader output for call preview and encoding");
+@@ -1026,2 +1042,2 @@ static void android_camera2_capture_create_surface_from_surface_texture(AndroidC
+-		ms_message("[Camera2 Capture] NativePreviewWindowId [%p] is a Surface, using it directly", surfaceTexture);
+-		d->surface = (jobject)env->NewGlobalRef(surfaceTexture);
++		// The call's second display filter owns this Surface. Camera2 targets
++		// only the ImageReader that feeds both that filter and the encoder.

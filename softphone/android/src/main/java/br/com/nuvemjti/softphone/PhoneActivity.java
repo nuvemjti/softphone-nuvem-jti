@@ -23,6 +23,7 @@ import android.widget.LinearLayout;
 import android.widget.Spinner;
 import android.widget.ImageView;
 import android.graphics.BitmapFactory;
+import android.graphics.SurfaceTexture;
 import android.graphics.drawable.GradientDrawable;
 import org.linphone.core.AudioDevice;
 import android.widget.ScrollView;
@@ -55,7 +56,19 @@ public final class PhoneActivity extends Activity {
     private LinearLayout dialer, records, recordList, preferences, callControls;
     private LinearLayout keypadPanel, transferPanel, audioPanel, openedCallPanel;
     private android.view.TextureView remoteVideo;
+    private CameraPreview callCameraPreview;
+    private org.linphone.core.Core callCameraPreviewCore;
+    private android.view.Surface callCameraPreviewSurface;
+    private SurfaceTexture callCameraPreviewTexture;
+    private Call callCameraPending;
+    private long callCameraWaitUntil;
+    private long callCameraBeforeFrame;
+    private boolean callCameraFrameLogged;
+    private LocalCameraLabPreview localCameraLab;
+    private Call localCameraCall;
+    private FrameLayout callVideo;
     private org.linphone.core.Core videoRenderer;
+    private SurfaceTexture callVideoSurface;
     private Call pendingCameraPermission;
     private AlertDialog visibleDialog;
     private AlertDialog mediaTestDialog;
@@ -191,11 +204,13 @@ public final class PhoneActivity extends Activity {
 
         preferences = card(content);
         addTitle(preferences, "Configurações");
+        addText(preferences, "Versão " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")");
         addText(preferences, "Ajuste o áudio e as opções de telefonia do ramal.");
         button(preferences, "Dispositivos, transporte SIP, codecs e DTMF", this::settings);
         button(preferences, "Testar alto-falante", this::testSpeaker);
         button(preferences, "Testar microfone", () -> requestMediaTest(false));
         button(preferences, "Testar câmera", () -> requestMediaTest(true));
+        button(preferences, "Copiar diagnóstico de vídeo", this::copyVideoDiagnostic);
         addGain(preferences, "Volume de quem eu ouço", false);
         addGain(preferences, "Volume do meu microfone", true);
         addText(preferences, "Leia o QR Code do ramal com a câmera para ativar a conta.");
@@ -251,10 +266,29 @@ public final class PhoneActivity extends Activity {
         }
         callName.setMaxLines(2);
         callNumber.setMaxLines(1);
-        remoteVideo = new android.view.TextureView(this);
-        remoteVideo.setContentDescription("Vídeo da outra pessoa");
-        remoteVideo.setVisibility(View.GONE);
-        column.addView(remoteVideo, new LinearLayout.LayoutParams(-1, design.dp(220)));
+        callVideo = new FrameLayout(this);
+        callVideo.setBackgroundColor(android.graphics.Color.BLACK);
+        callVideo.setVisibility(View.GONE);
+        if (BuildConfig.LOCAL_CAMERA_LAB) {
+            localCameraLab = new LocalCameraLabPreview(this, sip::videoDiagnostic);
+            callVideo.addView(localCameraLab, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        } else {
+            remoteVideo = new android.view.TextureView(this);
+            remoteVideo.setContentDescription("Vídeo da chamada");
+            remoteVideo.setAlpha(0f);
+            callVideo.addView(remoteVideo, new FrameLayout.LayoutParams(-1, -1));
+            if (BuildConfig.CALL_CAMERA_SURFACE) {
+                callCameraPreview = new CameraPreview(this);
+                callCameraPreview.setContentDescription("Minha câmera");
+                callCameraPreview.setVisibility(View.INVISIBLE);
+                callCameraPreview.setAspectRatio(480, 640);
+                FrameLayout.LayoutParams inset = new FrameLayout.LayoutParams(design.dp(84), design.dp(112),
+                    Gravity.BOTTOM | Gravity.END);
+                inset.setMargins(design.dp(8), design.dp(8), design.dp(8), design.dp(8));
+                callVideo.addView(callCameraPreview, inset);
+            }
+        }
+        column.addView(callVideo, new LinearLayout.LayoutParams(-1, 1));
 
         callControls = column(0);
         column.addView(callControls, new LinearLayout.LayoutParams(-1, -2));
@@ -271,6 +305,7 @@ public final class PhoneActivity extends Activity {
         transfer = callControl(secondRow, "Transferir", R.drawable.ic_transfer, () -> openCallPanel(transferPanel));
         callControl(secondRow, "Áudio", R.drawable.ic_audio, () -> openCallPanel(audioPanel));
         camera = callControl(row(callControls), "Ligar câmera", R.drawable.ic_video, this::toggleCamera);
+        if (BuildConfig.REMOTE_VIDEO_LAB) camera.setVisibility(View.GONE);
 
         keypadPanel = callCard(callControls);
         makeKeypad(keypadPanel, true);
@@ -523,19 +558,166 @@ public final class PhoneActivity extends Activity {
     }
 
     private void changeCamera(Call call) {
-        try { sip.toggleCamera(call); }
-        catch (RuntimeException error) { message("Não foi possível mudar o vídeo. A chamada continua por voz."); }
+        if (!canStartCamera(call)) return;
+        if (BuildConfig.LOCAL_CAMERA_LAB) {
+            if (call.equals(localCameraCall)) {
+                stopLocalCameraLab();
+            } else {
+                sip.beginVideoDiagnostic();
+                sip.videoDiagnostic("Prévia local Camera2 durante chamada de voz.");
+                localCameraCall = call;
+                localCameraLab.start();
+            }
+            update();
+            return;
+        }
+        if (BuildConfig.CALL_CAMERA_SURFACE && !sip.sendingVideo(call)) {
+            if (callCameraPending != null) return;
+            callCameraPending = call;
+            callCameraWaitUntil = android.os.SystemClock.elapsedRealtime() + 2500;
+            update();
+            return;
+        }
+        applyCameraToggle(call);
+        update();
     }
 
-    private void showRemoteVideo(boolean show) {
-        org.linphone.core.Core engine = show ? sip.core : null;
-        if (videoRenderer == engine) return;
-        if (videoRenderer != null && videoRenderer == sip.core) videoRenderer.setNativeVideoWindowId(null);
-        remoteVideo.setVisibility(engine == null ? View.GONE : View.VISIBLE);
-        videoRenderer = engine;
-        if (engine != null) remoteVideo.post(() -> {
-            if (videoRenderer == engine && sip.core == engine) engine.setNativeVideoWindowId(remoteVideo);
-        });
+    private void applyCameraToggle(Call call) {
+        if (!sip.sendingVideo(call)) {
+            if (!BuildConfig.VIDEO_ICE_LAB) sip.beginVideoDiagnostic();
+            sip.videoDiagnostic("Ativando câmera durante a chamada.");
+        }
+        try { sip.toggleCamera(call); }
+        catch (RuntimeException error) {
+            sip.videoDiagnostic("Falha ao acionar o vídeo.");
+            message("Não foi possível mudar o vídeo.");
+        }
+    }
+
+    private boolean canStartCamera(Call call) {
+        return SipSession.live(call) && call.equals(sip.current())
+            && call.getState() == Call.State.StreamsRunning && sip.original == null;
+    }
+
+    private void showCallVideo(boolean inCall, boolean remote, boolean local) {
+        if (BuildConfig.LOCAL_CAMERA_LAB) {
+            callVideo.getLayoutParams().height = design.dp(260);
+            callVideo.setVisibility(inCall && localCameraCall != null ? View.VISIBLE : View.GONE);
+            return;
+        }
+        org.linphone.core.Core engine = inCall ? sip.core : null;
+        if (engine != videoRenderer) {
+            if (videoRenderer != null && videoRenderer == sip.core) {
+                videoRenderer.setNativeVideoWindowId(null);
+            }
+            videoRenderer = engine;
+            callVideoSurface = null;
+        }
+        boolean visible = remote || local || callCameraPending != null;
+        int height = visible ? design.dp(220) : 1;
+        android.view.ViewGroup.LayoutParams size = callVideo.getLayoutParams();
+        if (size.height != height) {
+            size.height = height;
+            callVideo.setLayoutParams(size);
+        }
+        callVideo.setVisibility(inCall ? View.VISIBLE : View.GONE);
+        remoteVideo.setAlpha(visible ? 1f : 0f);
+        remoteVideo.setImportantForAccessibility(visible ? View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            : View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+
+        if (BuildConfig.CALL_CAMERA_SURFACE) {
+            if (inCall && (local || callCameraPending != null)) {
+                callCameraPreview.setVisibility(View.VISIBLE);
+                updateCallCameraPreview();
+            } else {
+                releaseCallCameraPreview();
+            }
+        }
+        if (engine == null) return;
+        // Bind only usable surfaces. Android may recreate them when opening or resuming the call screen.
+        SurfaceTexture rendered = visible && remoteVideo.isAvailable() && remoteVideo.getHeight() == height
+            ? remoteVideo.getSurfaceTexture() : null;
+        if (rendered != null && rendered != callVideoSurface) {
+            engine.setNativeVideoWindowId(BuildConfig.VIDEO_ICE_LAB || BuildConfig.CALL_CAMERA_SURFACE
+                ? remoteVideo : rendered);
+            callVideoSurface = rendered;
+            if (BuildConfig.VIDEO_ICE_LAB) sip.videoDiagnostic("Superfície de vídeo da chamada vinculada ao SDK.");
+            if (remote) sip.resetRemoteVideo(current());
+        }
+    }
+
+    private void updateCallCameraPreview() {
+        SurfaceTexture texture = callCameraPreview.isAvailable() ? callCameraPreview.getSurfaceTexture() : null;
+        if (callCameraPending != null) {
+            Call call = callCameraPending;
+            if (!canStartCamera(call) || android.os.SystemClock.elapsedRealtime() >= callCameraWaitUntil) {
+                releaseCallCameraPreview();
+                sip.videoDiagnostic("A superfície da miniatura não ficou disponível para a chamada.");
+                return;
+            }
+            if (texture == null) return;
+            callCameraPending = null;
+            callCameraPreviewTexture = texture;
+            callCameraPreviewSurface = new android.view.Surface(texture);
+            callCameraBeforeFrame = texture.getTimestamp();
+            callCameraFrameLogged = false;
+            callCameraPreviewCore = sip.core;
+            callCameraPreviewCore.usePreviewWindow(true);
+            callCameraPreviewCore.setNativePreviewWindowId(callCameraPreviewSurface);
+            sip.videoDiagnostic("Superfície da miniatura entregue ao renderizador.");
+            applyCameraToggle(call);
+        } else if (texture != callCameraPreviewTexture) {
+            sip.stopCamera();
+            releaseCallCameraPreview();
+        } else if (texture != null && !callCameraFrameLogged && texture.getTimestamp() != 0L
+                && texture.getTimestamp() != callCameraBeforeFrame) {
+            callCameraFrameLogged = true;
+            sip.videoDiagnostic("Primeiro quadro exibido na miniatura local.");
+        }
+    }
+
+    private void releaseCallCameraPreview() {
+        callCameraPending = null;
+        if (callCameraPreviewSurface != null) {
+            if (callCameraPreviewCore != null && callCameraPreviewCore == sip.core) {
+                callCameraPreviewCore.setNativePreviewWindowId(null);
+                callCameraPreviewCore.usePreviewWindow(false);
+            }
+            callCameraPreviewSurface.release();
+            callCameraPreviewSurface = null;
+            callCameraPreviewTexture = null;
+            callCameraPreviewCore = null;
+        }
+        if (callCameraPreview.getVisibility() != View.INVISIBLE) callCameraPreview.setVisibility(View.INVISIBLE);
+    }
+
+    private void stopLocalCameraLab() {
+        if (localCameraCall == null) return;
+        localCameraCall = null;
+        localCameraLab.stop();
+    }
+
+    private void copyVideoDiagnostic() {
+        android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
+        if (clipboard == null) return;
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Diagnóstico de vídeo", sip.videoDiagnostic()));
+        message("Diagnóstico de vídeo copiado.");
+    }
+
+    private static final class CameraPreview extends CaptureTextureView {
+        CameraPreview(android.content.Context context) {
+            super(context);
+            mDisplayMode = DisplayMode.BLACK_BARS;
+            mAlignTopRight = false;
+        }
+
+        boolean fitDefinition(org.linphone.core.VideoDefinition definition) {
+            android.util.Size size = getPreviewVideoSize();
+            if (size.getWidth() > 0 && size.getHeight() > 0) return true;
+            if (definition == null || definition.getWidth() <= 0 || definition.getHeight() <= 0) return false;
+            setAspectRatio(definition.getWidth(), definition.getHeight());
+            return true;
+        }
     }
 
     private void placeCall(String destination) {
@@ -589,7 +771,12 @@ public final class PhoneActivity extends Activity {
         boolean callVisible = call != null;
         if (callVisible) stopMediaTests();
         if (showingCall != callVisible) showCall(callVisible);
-        showRemoteVideo(sip.receivingVideo(call) && !SipSession.isIncoming(call.getState()));
+        if (localCameraCall != null && (!localCameraCall.equals(call) || !canStartCamera(call))) stopLocalCameraLab();
+        boolean receivingVideo = !BuildConfig.LOCAL_CAMERA_LAB && sip.receivingVideo(call)
+            && !SipSession.isIncoming(call.getState());
+        showCallVideo(callVisible, receivingVideo, sip.sendingVideo(call));
+        sip.sampleVideo(call);
+        boolean waitingForVideo = receivingVideo && !sip.recoverRemoteVideo(call);
         status.setText(applyingMedia ? "Verificando o registro SIP…" : sip.extension == null ? "Ramal não configurado"
             : "Ramal " + sip.extension + " · " + (registered ? "Disponível"
             : sip.account != null && sip.account.getState() == RegistrationState.Failed ? "Falha no registro" : "Registrando"));
@@ -603,7 +790,8 @@ public final class PhoneActivity extends Activity {
         boolean connected = active || paused || state == Call.State.Pausing || state == Call.State.Resuming
             || state == Call.State.PausedByRemote || state == Call.State.Connected || call.getDuration() > 0;
         renderCaller(call);
-        callState.setText(incoming ? "Chamada recebida"
+        callState.setText(waitingForVideo ? "Aguardando imagem da outra pessoa"
+            : incoming ? "Chamada recebida"
             : paused || state == Call.State.PausedByRemote ? "Em espera"
             : active ? "Em chamada"
             : state == Call.State.OutgoingRinging || state == Call.State.OutgoingEarlyMedia ? "Chamando…"
@@ -614,9 +802,11 @@ public final class PhoneActivity extends Activity {
         answer.setVisibility(incoming ? View.VISIBLE : View.GONE);
         end.setText(incoming ? "Recusar" : "Desligar");
         callControls.setVisibility(connected || sip.original != null ? View.VISIBLE : View.GONE);
-        design.enabled(camera, active && sip.original == null && sip.core.videoSupported());
-        boolean cameraOn = sip.sendingVideo(call);
-        String cameraLabel = cameraOn ? "Desligar câmera" : "Ligar câmera";
+        design.enabled(camera, active && sip.original == null && (BuildConfig.LOCAL_CAMERA_LAB || sip.core.videoSupported()));
+        boolean cameraOn = BuildConfig.LOCAL_CAMERA_LAB ? localCameraCall != null : sip.sendingVideo(call);
+        String cameraLabel = BuildConfig.LOCAL_CAMERA_LAB
+            ? (cameraOn ? "Fechar câmera local" : "Ver câmera local")
+            : (cameraOn ? "Desligar câmera" : "Ligar câmera");
         if (!cameraLabel.contentEquals(camera.getText())) camera.setText(cameraLabel);
         updateToggle(camera, cameraOn);
         design.enabled(end, incoming || sip.original == null);
@@ -714,8 +904,9 @@ public final class PhoneActivity extends Activity {
     @Override protected void onStop() {
         ui.removeCallbacks(refresh);
         stopMediaTests();
+        stopLocalCameraLab();
         sip.stopCamera();
-        showRemoteVideo(false);
+        showCallVideo(false, false, false);
         super.onStop();
     }
     @Override protected void onDestroy() {
@@ -794,10 +985,11 @@ public final class PhoneActivity extends Activity {
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
             .setTitle(cameraTest ? "Teste de câmera" : "Teste de microfone")
             .setPositiveButton("Encerrar teste", null);
-        CaptureTextureView preview = cameraTest ? new CaptureTextureView(this) : null;
+        CameraPreview preview = cameraTest ? new CameraPreview(this) : null;
         if (cameraTest) {
             if (!sip.selectCamera()) { message("Nenhuma câmera disponível no aparelho."); return; }
             FrameLayout surface = new FrameLayout(this);
+            surface.setBackgroundColor(android.graphics.Color.BLACK);
             surface.addView(preview, new FrameLayout.LayoutParams(-1, design.dp(240)));
             builder.setView(surface);
         } else {
@@ -823,6 +1015,12 @@ public final class PhoneActivity extends Activity {
                 engine.usePreviewWindow(true);
                 engine.setNativePreviewWindowId(preview);
                 engine.setVideoPreviewEnabled(true);
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (mediaTestDialog != dialog || sip.core != engine) return;
+                        if (!preview.fitDefinition(engine.getCurrentPreviewVideoDefinition())) ui.postDelayed(this, 120);
+                    }
+                });
             });
         } else if (engine.startEchoTester(16000) < 0) {
             dialog.dismiss();

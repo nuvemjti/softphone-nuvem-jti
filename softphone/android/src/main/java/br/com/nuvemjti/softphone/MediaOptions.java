@@ -49,12 +49,12 @@ final class MediaOptions {
     String transport(String provisioned) { return transport == 0 ? provisioned : TRANSPORTS[transport]; }
     int port(int provisioned) { return transport == 0 ? provisioned : port; }
 
-    void apply(Core engine) {
+    void apply(Core engine, String effectiveTransport) {
         if (dtmf != 0) {
             engine.setUseRfc2833ForDtmf(dtmf != 2);
             engine.setUseInfoForDtmf(dtmf != 1);
         }
-        if (codecs != 0) {
+        if (codecs != 0 || "udp".equals(effectiveTransport)) {
             List<String> priority = codecs == 2 ? Arrays.asList("OPUS", "PCMA", "PCMU") : Arrays.asList("PCMA", "PCMU");
             PayloadType[] entries = engine.getAudioPayloadTypes();
             Arrays.sort(entries, Comparator.comparingInt(codec -> rank(priority, codec)));

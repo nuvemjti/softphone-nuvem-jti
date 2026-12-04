@@ -30,16 +30,29 @@ internal sealed partial class Phone : Form
             }
             return;
         }
-        bool first;
-        using (var guard = new Mutex(true, "Local\\NuvemJTi.Softphone", out first))
+        string link = args.Length == 0 ? "" : args[0];
+        using (var guard = new Mutex(false, PhoneInstance.MutexName))
         {
-            if (!first) {
-                MessageBox.Show("O softphone já está ativo na bandeja. Abra-o pelo ícone ao lado do relógio. Para reiniciar o aplicativo, use Sair no menu da bandeja.", "Nuvem JTi");
-                return;
+            if (!PhoneInstance.Acquire(guard, 0)) {
+                Uri panel;
+                string code;
+                if (AccountProfile.ParseActivation(link.Trim(), out panel, out code)) {
+                    if (!PhoneInstance.RequestStop(guard, Application.ExecutablePath)) {
+                        MessageBox.Show("O Softphone ainda está encerrando. Abra o link de ativação novamente.", "Nuvem JTi");
+                        return;
+                    }
+                } else {
+                    if (!PhoneInstance.Signal(PhoneInstance.OpenEventName))
+                        MessageBox.Show("O Softphone está ativo. Abra-o pelo ícone ao lado do relógio.", "Nuvem JTi");
+                    return;
+                }
             }
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new Phone(args.Length == 0 ? "" : args[0]));
+            try {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new Phone(link));
+            }
+            finally { guard.ReleaseMutex(); }
         }
     }
 
@@ -56,7 +69,10 @@ internal sealed partial class Phone : Form
                 : (Icon)new Icon(icon).Clone();
         BuildPreviewLayout();
 
-        clock.Tick += (sender, e) => { sip.Tick(); UpdateStatus(); RefreshContactsWhenOpen(); };
+        clock.Tick += (sender, e) => {
+            if (HandleInstanceSignals()) return;
+            sip.Tick(); UpdateStatus(); RefreshContactsWhenOpen();
+        };
         Shown += async (sender, e) => {
             EnableTray();
             try {

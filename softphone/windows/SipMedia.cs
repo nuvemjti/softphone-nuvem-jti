@@ -161,6 +161,12 @@ internal sealed partial class SipCore
         if (core == IntPtr.Zero) return;
         if (CallState != 0 || Consulting) throw new InvalidOperationException("Finalize a ligação para atualizar os dispositivos.");
         linphone_core_reload_sound_devices(core);
+        if (VideoAvailable)
+        {
+            StopCameraTest();
+            try { linphone_core_reload_video_devices(core); }
+            catch (EntryPointNotFoundException) { }
+        }
     }
 
     private static string CodecName(IntPtr value)
@@ -189,14 +195,14 @@ internal sealed partial class SipCore
         }
     }
 
-    private void ConfigureMedia(PhonePreferences options)
+    private void ConfigureMedia(PhonePreferences options, string transport)
     {
         if (options.Dtmf != 0)
         {
             linphone_core_set_use_rfc2833_for_dtmf(core, (byte)(options.Dtmf == 2 ? 0 : 1));
             linphone_core_set_use_info_for_dtmf(core, (byte)(options.Dtmf == 1 ? 0 : 1));
         }
-        if (options.Codec != 0)
+        if (options.Codec != 0 || transport == "udp")
         {
             var priority = options.Codec == 2 ? new[] { "OPUS", "PCMA", "PCMU" } : new[] { "PCMA", "PCMU" };
             ReadCodecs(values => {

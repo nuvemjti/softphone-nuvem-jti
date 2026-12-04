@@ -15,7 +15,7 @@ internal sealed partial class Phone
     private Label callPerson, callNumber, callPhase, callAvatar, callDuration;
     private Button mute, keypadButton, transferButton, audioButton;
     private Button cameraButton;
-    private Panel remoteVideo;
+    private Panel callVideo, remoteVideo, localVideo;
     private RowStyle videoRow;
     private bool micMuted, showingCall;
 
@@ -66,10 +66,22 @@ internal sealed partial class Phone
         header.Controls.Add(callNumber, 0, 2);
         header.Controls.Add(callPhase, 0, 3);
         header.Controls.Add(callDuration, 0, 4);
-        remoteVideo = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 8), BackColor = Color.Black,
+        callVideo = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 8), BackColor = Color.Black, Visible = false };
+        remoteVideo = new Panel { Dock = DockStyle.Fill, BackColor = Color.Black,
             AccessibleName = "Vídeo da outra pessoa", Visible = false };
         remoteVideo.HandleDestroyed += (sender, args) => sip.SetVideoWindow(IntPtr.Zero);
-        body.Controls.Add(remoteVideo, 0, 1);
+        remoteVideo.SizeChanged += (sender, args) =>
+        {
+            if (remoteVideo.IsHandleCreated && remoteVideo.Visible) sip.BindRemoteVideo();
+        };
+        localVideo = new Panel { Size = new Size(112, 84), BackColor = Color.Black,
+            AccessibleName = "Minha câmera", Visible = false };
+        localVideo.HandleDestroyed += (sender, args) => sip.SetCallPreviewWindow(IntPtr.Zero);
+        callVideo.SizeChanged += (sender, args) => PositionLocalVideo();
+        callVideo.Controls.Add(remoteVideo);
+        callVideo.Controls.Add(localVideo);
+        localVideo.BringToFront();
+        body.Controls.Add(callVideo, 0, 1);
 
         callControls = Table(1, 2);
         callControls.AutoSize = true;
@@ -212,7 +224,8 @@ internal sealed partial class Phone
     private void RenderCallScreen(int state, string displayName, string remote, int elapsed, string codec)
     {
         bool incoming = state == SipCore.Incoming;
-        bool connected = state == SipCore.Connected || state == SipCore.Active || state == SipCore.Paused || elapsed > 0;
+        bool calling = state >= SipCore.OutgoingInit && state <= SipCore.OutgoingEarlyMedia;
+        bool connected = !calling && !incoming && (state == SipCore.Connected || state == SipCore.Active || state == SipCore.Paused || elapsed > 0);
         string person = string.IsNullOrWhiteSpace(displayName) ? remote : displayName;
         SetCallText(callPerson, string.IsNullOrWhiteSpace(person) ? "Número desconhecido" : person);
         SetCallText(callNumber, person != remote ? remote : "");
@@ -224,7 +237,8 @@ internal sealed partial class Phone
         }
         SetCallText(callAvatar, initials.Length == 0 ? "☎" : initials);
         SetCallText(callPhase, incoming ? "Chamada recebida" : state == SipCore.Paused ? "Em espera"
-            : connected ? "Em chamada" : state == 5 || state == 6 ? "Chamando…" : "Conectando…");
+            : connected ? "Em chamada" : state == SipCore.OutgoingRinging ? "Tocando no destino…"
+            : state == SipCore.OutgoingEarlyMedia ? "Aguardando atendimento…" : "Conectando…");
         var duration = TimeSpan.FromSeconds(Math.Max(0, elapsed));
         SetCallText(callDuration, !connected ? "" : duration.ToString(elapsed < 3600 ? @"mm\:ss" : @"hh\:mm\:ss")
             + (string.IsNullOrEmpty(codec) ? "" : " · " + codec));
@@ -251,17 +265,38 @@ internal sealed partial class Phone
         cameraButton.Enabled = state == SipCore.Active && !sip.Consulting;
         SetCallText(cameraButton, sip.SendingVideo ? "Desligar câmera" : "Ligar câmera");
         cameraButton.ForeColor = sip.SendingVideo ? Lime : Color.White;
-        SetVideoVisible(connected && Visible && sip.ReceivingVideo);
+        bool receivingVideo = connected && Visible && sip.ReceivingVideo;
+        SetVideoVisible(Visible && sip.VideoAvailable, receivingVideo, connected && Visible && sip.SendingVideo);
+        if (receivingVideo && !sip.RemoteVideoReady) SetCallText(callPhase, "Aguardando imagem da outra pessoa");
         keypadButton.Enabled = state == SipCore.Active;
         transferButton.Enabled = keypadButton.Enabled || sip.Consulting;
         if (!keypadButton.Enabled && callPanels.Contains(callKeypad)) ToggleCallPanel(null);
     }
 
-    private void SetVideoVisible(bool show)
+    private void PositionLocalVideo()
     {
-        videoRow.Height = show ? 220 : 0;
-        remoteVideo.Visible = show;
-        sip.SetVideoWindow(show ? remoteVideo.Handle : IntPtr.Zero);
+        if (localVideo == null) return;
+        localVideo.Location = new Point(Math.Max(0, callVideo.ClientSize.Width - localVideo.Width - 8),
+            Math.Max(0, callVideo.ClientSize.Height - localVideo.Height - 8));
+    }
+
+    private void SetVideoVisible(bool inCall, bool showRemote = false, bool showLocal = false)
+    {
+        if (!inCall)
+        {
+            sip.SetCallPreviewWindow(IntPtr.Zero);
+            sip.SetVideoWindow(IntPtr.Zero);
+        }
+        videoRow.Height = showRemote || showLocal ? 220 : 0;
+        callVideo.Visible = showRemote || showLocal;
+        remoteVideo.Visible = showRemote;
+        localVideo.Visible = showLocal;
+        if (showRemote) sip.SetVideoWindow(remoteVideo.Handle);
+        if (inCall)
+        {
+            PositionLocalVideo();
+            sip.SetCallPreviewWindow(localVideo.Handle);
+        }
     }
 
     private static void SetCallText(Control control, string value)

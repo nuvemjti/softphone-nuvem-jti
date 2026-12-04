@@ -36,6 +36,7 @@ final class PhoneModel: ObservableObject {
     @Published var speakerphone = false
     @Published private(set) var cameraOn = false
     @Published private(set) var remoteVideo = false
+    @Published private(set) var remoteVideoReady = false
     @Published private(set) var testingMicrophone = false
     @Published private(set) var testingCamera = false
     @Published var media = PhoneMedia()
@@ -43,29 +44,50 @@ final class PhoneModel: ObservableObject {
     private var original: Call?
     private var consultation: Call?
     private var cameraCall: Call?
+    private var videoProbeCall: Call?
+    private var videoProbeAttempts = 0
+    private var nextVideoProbe: TimeInterval = 0
     private weak var videoView: UIView?
+    private weak var callPreviewView: UIView?
     private weak var cameraTestView: UIView?
     private var speakerTest: AVAudioEngine?
     private var testTimer: Task<Void, Never>?
-    private lazy var videoEvents = CoreDelegateStub(onCallStateChanged: { [weak self] _, incoming, state, _ in
-        guard let self else { return }
+    private lazy var decodedVideoEvents = CallDelegateStub(onNextVideoFrameDecoded: { [weak self] call in
+        guard let self, self.videoProbeCall === call else { return }
+        self.remoteVideoReady = true
+    })
+    private lazy var videoEvents = CoreDelegateStub(onCallStateChanged: { [weak self] engine, incoming, state, _ in
+        guard let self, engine === self.core else { return }
         if incoming === self.cameraCall && (state == .End || state == .Released || state == .Error) { self.stopCamera() }
-        else if incoming !== self.cameraCall && (state == .IncomingReceived || state == .OutgoingInit || state == .Connected) {
+        else if incoming !== self.cameraCall && (state == .IncomingReceived || state == .IncomingEarlyMedia
+                || state == .OutgoingInit || state == .Connected) {
             incoming.cameraEnabled = false
         }
         if state == .UpdatedByRemote { self.acceptVideoUpdate(incoming) }
+        if state == .StreamsRunning && incoming === self.call {
+            self.resetRemoteVideo(self.receivesVideo(incoming) ? incoming : nil)
+        }
+        if incoming === self.videoProbeCall && (state == .End || state == .Released || state == .Error) {
+            self.resetRemoteVideo(nil)
+        }
+        if state == .IncomingReceived || state == .IncomingEarlyMedia {
+            self.presentSystemCall(incoming)
+        }
+        if (state == .End || state == .Released || state == .Error) && incoming === self.systemCall {
+            self.finishSystemCall()
+        }
     })
     private var consultationDestination = ""
     private var transferDeadline = Date.distantPast
     private var finishing = false
     private var cancelling = false
     private var transferFailed = false
-    private var didReportIncoming = false
+    private var systemCall: Call?
     private var loadingContacts = false
     private var nextContactsRefresh = Date.distantPast
     private lazy var systemCalls = IncomingCallProvider(
         answer: { [weak self] in self?.answerSIP(systemAudio: true) ?? false },
-        end: { [weak self] in self?.endSIP() ?? false },
+        end: { [weak self] in self?.endSIP(self?.systemCall) ?? false },
         audioSessionChanged: { [weak self] active in self?.core?.activateAudioSession(activated: active) })
 
     var canAnswer: Bool { state == .IncomingReceived || state == .IncomingEarlyMedia }
@@ -89,6 +111,11 @@ final class PhoneModel: ObservableObject {
         guard configured.valid else { throw EnrollmentError.invalidProfile }
         let factory = Factory.Instance
         let engine = try factory.createCore(configPath: nil, factoryConfigPath: nil, systemContext: nil)
+        if profile.server.lowercased() == "new-pabx.nuvemjti.com.br" {
+            let nat = try engine.createNatPolicy()
+            nat.iceEnabled = true
+            engine.natPolicy = nat
+        }
         let params = try engine.createAccountParams()
         let identity = try factory.createAddress(addr: "sip:\(profile.username)@\(profile.server)")
         let proxy = try factory.createAddress(addr: "sip:" + configured.uri(profile))
@@ -104,14 +131,19 @@ final class PhoneModel: ObservableObject {
         stopMediaTests()
         core?.stop()
         try engine.start()
-        try configured.apply(engine)
+        try configured.apply(engine, transport: configured.selectedTransport(profile))
         engine.videoCaptureEnabled = true
         engine.videoDisplayEnabled = true
         engine.videoPreviewEnabled = false
+        engine.selfViewEnabled = false
+        engine.usePreviewWindow(yesno: true)
+        if let cameraOff = Bundle.main.path(forResource: "camera-off", ofType: "jpg", inDirectory: "assets") {
+            try? engine.setStaticpicture(newValue: cameraOff)
+        }
         let videoPolicy = try factory.createVideoActivationPolicy()
         videoPolicy.automaticallyInitiate = false
         videoPolicy.automaticallyAccept = true
-        videoPolicy.automaticallyAcceptDirection = .RecvOnly
+        videoPolicy.automaticallyAcceptDirection = engine.natPolicy?.iceEnabled == true ? .RecvOnly : .SendRecv
         engine.videoActivationPolicy = videoPolicy
         engine.addDelegate(delegate: videoEvents)
         core = engine
@@ -152,21 +184,19 @@ final class PhoneModel: ObservableObject {
         state = live(current) ? current?.state ?? .Idle : .Idle
         if state != .Idle { stopMediaTests() }
         ready = account?.state == .Ok && !applyingMedia
-        let direction = current?.currentParams?.videoDirection
-        let receiving = state != .Idle && !canAnswer && current?.currentParams?.videoEnabled == true
-            && (direction == .RecvOnly || direction == .SendRecv)
+        let receiving = state != .Idle && !canAnswer && receivesVideo(current)
         if remoteVideo != receiving { remoteVideo = receiving }
+        if let current, receiving && state == .StreamsRunning && videoView?.window != nil {
+            recoverRemoteVideo(current)
+        }
         callerNumber = current?.remoteAddress?.username ?? ""
         let name = current?.remoteAddress?.displayName ?? ""
         callerName = name.isEmpty ? (callerNumber.isEmpty ? "Número desconhecido" : callerNumber) : name
         duration = max(0, Int(current?.duration ?? 0))
-        if canAnswer && !didReportIncoming {
-            didReportIncoming = true
-            systemCalls.report(name: callerName, number: callerNumber)
-        } else if state == .Idle && didReportIncoming {
-            didReportIncoming = false
-            systemCalls.remoteEnded()
-            speakerphone = false
+        if canAnswer, let current {
+            presentSystemCall(current)
+        } else if state == .Idle && systemCall != nil {
+            finishSystemCall()
         }
         switch state {
         case .IncomingReceived, .IncomingEarlyMedia:
@@ -178,6 +208,25 @@ final class PhoneModel: ObservableObject {
                 ?? "Ramal não configurado"
         default: status = "Conectando chamada"
         }
+    }
+
+    private func presentSystemCall(_ incoming: Call) {
+        guard systemCall == nil else { return }
+        systemCall = incoming
+        let number = incoming.remoteAddress?.username ?? ""
+        let name = incoming.remoteAddress?.displayName ?? ""
+        systemCalls.report(name: name.isEmpty ? (number.isEmpty ? "Número desconhecido" : number) : name, number: number)
+    }
+
+    private func finishSystemCall() {
+        systemCall = nil
+        systemCalls.remoteEnded()
+        speakerphone = false
+    }
+
+    private func receivesVideo(_ current: Call?) -> Bool {
+        guard let params = current?.currentParams, params.videoEnabled else { return false }
+        return params.videoDirection == .RecvOnly || params.videoDirection == .SendRecv
     }
 
     private func destination(_ value: String) throws -> String {
@@ -203,7 +252,9 @@ final class PhoneModel: ObservableObject {
         }
     }
     private func answerSIP(systemAudio: Bool) -> Bool {
-        guard canAnswer, let call, let core else { return false }
+        let incoming = systemAudio ? systemCall : call
+        guard let call = incoming, call.state == .IncomingReceived || call.state == .IncomingEarlyMedia,
+              let core else { return false }
         do {
             if systemAudio {
                 core.configureAudioSession()
@@ -219,8 +270,39 @@ final class PhoneModel: ObservableObject {
 
     func setVideoView(_ view: UIView?, replacing oldView: UIView? = nil) {
         if let oldView, videoView !== oldView { return }
+        if videoView === view { return }
         videoView = view
         core?.nativeVideoWindow = view
+        if view != nil, let current = call, receivesVideo(current) { resetRemoteVideo(current) }
+    }
+
+    func setCallPreviewView(_ view: UIView?, replacing oldView: UIView? = nil) {
+        if let oldView, callPreviewView !== oldView { return }
+        if callPreviewView === view { return }
+        guard view == nil || call != nil else { return }
+        callPreviewView = view
+        core?.nativePreviewWindow = view
+    }
+
+    private func resetRemoteVideo(_ call: Call?) {
+        if videoProbeCall !== call {
+            videoProbeCall?.removeDelegate(delegate: decodedVideoEvents)
+            call?.addDelegate(delegate: decodedVideoEvents)
+            videoProbeCall = call
+        }
+        if remoteVideoReady { remoteVideoReady = false }
+        videoProbeAttempts = 0
+        nextVideoProbe = 0
+    }
+
+    private func recoverRemoteVideo(_ call: Call) {
+        if videoProbeCall !== call { resetRemoteVideo(call) }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !remoteVideoReady, videoProbeAttempts < 4, now >= nextVideoProbe else { return }
+        videoProbeAttempts += 1
+        nextVideoProbe = now + (videoProbeAttempts < 3 ? 0.65 : 1.5)
+        call.requestNotifyNextVideoFrameDecoded()
+        call.sendVfuRequest()
     }
 
     func stopCamera() {
@@ -235,8 +317,21 @@ final class PhoneModel: ObservableObject {
         let sending = cameraCall === call
         call.cameraEnabled = sending
         answer.videoEnabled = true
-        answer.videoDirection = sending ? .SendRecv : .RecvOnly
+        answer.videoDirection = sending || core.natPolicy?.iceEnabled != true ? .SendRecv : .RecvOnly
         try? call.acceptUpdate(params: answer)
+    }
+
+    private func chooseCamera(_ core: Core) -> Bool {
+        let cameras = core.videoDevicesList.filter { name in
+            let normalized = name.lowercased().replacingOccurrences(of: " ", with: "")
+            return !normalized.contains("staticimage") && !normalized.contains("staticpicture") && !normalized.isEmpty
+        }
+        for camera in cameras.sorted(by: { first, second in
+            first.localizedCaseInsensitiveContains("front") && !second.localizedCaseInsensitiveContains("front")
+        }) {
+            do { try core.setVideodevice(newValue: camera); return true } catch { continue }
+        }
+        return false
     }
 
     func toggleCamera() async {
@@ -247,17 +342,19 @@ final class PhoneModel: ObservableObject {
             guard granted else { alert = "Autorize a câmera para enviar vídeo. A chamada continua por voz."; return }
             guard self.call === call, call.state == .StreamsRunning, !consulting,
                   UIApplication.shared.applicationState == .active else { return }
+            guard chooseCamera(core) else { alert = "Nenhuma câmera disponível. A chamada continua por voz."; return }
         }
-        stopCamera()
         do {
             let params = try core.createCallParams(call: call)
+            stopMediaTests()
+            stopCamera()
             if enable {
                 cameraCall = call
                 call.cameraEnabled = true
                 cameraOn = true
             }
             params.videoEnabled = enable || remoteVideo
-            params.videoDirection = enable ? .SendRecv : .RecvOnly
+            params.videoDirection = enable || core.natPolicy?.iceEnabled != true ? .SendRecv : .RecvOnly
             try call.update(params: params)
         } catch {
             stopCamera()
@@ -314,11 +411,12 @@ final class PhoneModel: ObservableObject {
     }
 
     func requestCameraTest() async {
-        guard canConfigureMedia else { return }
+        guard canConfigureMedia, let core else { return }
         guard await AVCaptureDevice.requestAccess(for: .video), canConfigureMedia else {
             alert = "Autorize a câmera para fazer o teste."
             return
         }
+        guard chooseCamera(core) else { alert = "Nenhuma câmera disponível para teste."; return }
         stopMediaTests()
         testingCamera = true
         limitMediaTest(seconds: 20)
@@ -327,7 +425,6 @@ final class PhoneModel: ObservableObject {
     func setCameraTestView(_ view: UIView?, replacing oldView: UIView? = nil) {
         if let oldView, cameraTestView !== oldView { return }
         cameraTestView = view
-        core?.usePreviewWindow(yesno: view != nil)
         core?.nativePreviewWindow = view
         core?.videoPreviewEnabled = view != nil
     }
@@ -355,8 +452,8 @@ final class PhoneModel: ObservableObject {
             self?.stopMediaTests()
         }
     }
-    private func endSIP() -> Bool {
-        guard let call else { return false }
+    private func endSIP(_ target: Call? = nil) -> Bool {
+        guard let call = target ?? call else { return false }
         do { try call.terminate(); return true }
         catch { return false }
     }
@@ -710,11 +807,27 @@ struct PhoneView: View {
                 Text(String(format: "%02d:%02d", phone.duration / 60, phone.duration % 60))
                     .monospacedDigit().foregroundStyle(lime)
             }
-            if phone.remoteVideo {
-                PhoneVideoView(phone: phone).frame(height: 220)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+            ZStack(alignment: .bottomTrailing) {
+                Color.black
+                PhoneVideoView(phone: phone)
+                    .overlay {
+                        if phone.remoteVideo && !phone.remoteVideoReady {
+                            Text("Aguardando imagem da outra pessoa").font(.footnote).foregroundStyle(.white)
+                        }
+                    }
+                    .opacity(phone.remoteVideo ? 1 : 0)
                     .accessibilityLabel("Vídeo da outra pessoa")
+                    .accessibilityHidden(!phone.remoteVideo)
+                PhoneVideoView(phone: phone, callPreview: true)
+                    .frame(width: 112, height: 84)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .padding(8)
+                    .opacity(phone.cameraOn ? 1 : 0)
+                    .accessibilityLabel("Minha câmera")
+                    .accessibilityHidden(!phone.cameraOn)
             }
+            .frame(height: phone.remoteVideo || phone.cameraOn ? 220 : 1)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
             if !phone.canAnswer {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                     callAction("Mudo", phone.muted ? "mic.slash.fill" : "mic.fill", action: phone.toggleMute)
@@ -817,6 +930,7 @@ struct PhoneView: View {
 private struct PhoneVideoView: UIViewRepresentable {
     let phone: PhoneModel
     var preview = false
+    var callPreview = false
 
     func makeCoordinator() -> Self { self }
 
@@ -824,14 +938,21 @@ private struct PhoneVideoView: UIViewRepresentable {
         let view = UIView()
         view.backgroundColor = .black
         if preview { phone.setCameraTestView(view) }
-        else { phone.setVideoView(view) }
         return view
     }
 
-    func updateUIView(_ view: UIView, context: Context) {}
+    func updateUIView(_ view: UIView, context: Context) {
+        guard !preview else { return }
+        DispatchQueue.main.async { [weak view, weak phone, callPreview] in
+            guard let view, view.window != nil, !view.bounds.isEmpty else { return }
+            if callPreview { phone?.setCallPreviewView(view) }
+            else { phone?.setVideoView(view) }
+        }
+    }
 
     static func dismantleUIView(_ view: UIView, coordinator: Self) {
         if coordinator.preview { coordinator.phone.setCameraTestView(nil, replacing: view) }
+        else if coordinator.callPreview { coordinator.phone.setCallPreviewView(nil, replacing: view) }
         else { coordinator.phone.setVideoView(nil, replacing: view) }
     }
 }
@@ -857,6 +978,11 @@ private struct MediaForm: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+                    let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+                    LabeledContent("Versão", value: "\(version) (\(build))")
+                }
                 Section("Áudio") {
                     device("Microfone", $draft.input, capture: true)
                     device("Alto-falante", $draft.output, capture: false)

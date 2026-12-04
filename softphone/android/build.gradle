@@ -2,6 +2,16 @@ plugins {
     id 'com.android.application' version '8.10.1'
 }
 
+def localCameraLab = providers.gradleProperty('localCameraLab').map { it == 'true' }.getOrElse(false)
+def remoteVideoLab = providers.gradleProperty('remoteVideoLab').map { it == 'true' }.getOrElse(false)
+def twoWayVideoLab = providers.gradleProperty('twoWayVideoLab').map { it == 'true' }.getOrElse(false)
+def videoIceLab = remoteVideoLab || twoWayVideoLab
+def callCameraSurface = !localCameraLab && !remoteVideoLab
+def camera2PatchedAar = providers.gradleProperty('camera2PatchedAar')
+if ([localCameraLab, remoteVideoLab, twoWayVideoLab].count { it } > 1) {
+    throw new GradleException('Select one Android video diagnostic mode.')
+}
+
 android {
     namespace 'br.com.nuvemjti.softphone'
     compileSdk 36
@@ -12,11 +22,29 @@ android {
         applicationId 'br.com.nuvemjti.softphone'
         minSdk 26
         targetSdk 36
-        versionCode 14
-        versionName '0.4.10'
+        versionCode twoWayVideoLab ? 32 : (remoteVideoLab ? 29 : (localCameraLab ? 27 : 33))
+        versionName twoWayVideoLab ? '0.4.29-camera-saida-unica'
+            : (remoteVideoLab ? '0.4.26-video-remoto-ice' : (localCameraLab ? '0.4.24-camera-local' : '0.4.30'))
+        buildConfigField 'boolean', 'LOCAL_CAMERA_LAB', localCameraLab.toString()
+        buildConfigField 'boolean', 'REMOTE_VIDEO_LAB', remoteVideoLab.toString()
+        buildConfigField 'boolean', 'VIDEO_ICE_LAB', videoIceLab.toString()
+        buildConfigField 'boolean', 'CALL_CAMERA_SURFACE', callCameraSurface.toString()
+    }
+}
+
+androidComponents {
+    beforeVariants(selector().withBuildType('release')) { variant ->
+        if (localCameraLab || videoIceLab) variant.enable = false
     }
 }
 
 dependencies {
-    implementation 'org.linphone:linphone-sdk-android:5.5.0'
+    if (callCameraSurface) {
+        if (!camera2PatchedAar.isPresent() || !file(camera2PatchedAar.get()).isFile()) {
+            throw new GradleException('Build the patched Camera2 AAR and pass -Pcamera2PatchedAar=<absolute path>.')
+        }
+        implementation files(camera2PatchedAar.get())
+    } else {
+        implementation 'org.linphone:linphone-sdk-android:5.5.45'
+    }
 }

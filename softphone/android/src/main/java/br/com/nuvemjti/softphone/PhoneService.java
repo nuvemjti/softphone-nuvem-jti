@@ -198,7 +198,7 @@ public final class PhoneService extends Service {
             .setSmallIcon(R.drawable.ic_phone).setContentTitle("Chamada recebida").setContentText(name)
             .setContentIntent(display).setVisibility(Notification.VISIBILITY_PRIVATE)
             .setCategory(Notification.CATEGORY_CALL).setOngoing(true).setShowWhen(false).setOnlyAlertOnce(true);
-        if (Build.VERSION.SDK_INT < 34 || notifications.canUseFullScreenIntent()) notice.setFullScreenIntent(display, true);
+        notice.setFullScreenIntent(display, true);
         if (Build.VERSION.SDK_INT >= 31) {
             notice.setStyle(Notification.CallStyle.forIncomingCall(
                 new Person.Builder().setName(name).setImportant(true).build(), decline, answer));
@@ -206,7 +206,12 @@ public final class PhoneService extends Service {
             notice.addAction(new Notification.Action.Builder(null, "Recusar", decline).build());
             notice.addAction(new Notification.Action.Builder(null, "Atender", answer).build());
         }
-        notifications.notify(INCOMING_ID, notice.build());
+        try {
+            notifications.notify(INCOMING_ID, notice.build());
+        } catch (SecurityException denied) {
+            if (Build.VERSION.SDK_INT < 34 || notifications.canUseFullScreenIntent()) throw denied;
+            notifications.notify(INCOMING_ID, notice.setFullScreenIntent(null, false).build());
+        }
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }

@@ -12,22 +12,22 @@ internal static class Installer
     private static int Main(string[] args)
     {
         bool validate = args.Length == 2 && args[0] == "--verify-payload";
+        Mutex update = null;
+        bool ownsUpdate = false;
         try
         {
             if (!Environment.Is64BitOperatingSystem)
                 throw new InvalidOperationException("O softphone requer Windows de 64 bits.");
-            Mutex running;
-            if (!validate && Mutex.TryOpenExisting(@"Local\NuvemJTi.Softphone", out running))
-            {
-                running.Dispose();
-                MessageBox.Show("Feche o Softphone antes de atualizar. Se estiver na bandeja, clique no ícone da Nuvem JTi e escolha Sair.",
-                    "Nuvem JTi", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return 2;
-            }
             string root = validate ? Path.GetFullPath(args[1]) : Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Nuvem JTi", "Softphone", "Application");
             if (!validate && MessageBox.Show("Instalar o softphone Nuvem JTi para este usuário?", "Nuvem JTi",
                 MessageBoxButtons.YesNo) != DialogResult.Yes) return 0;
+            if (!validate)
+            {
+                update = new Mutex(false, PhoneInstance.MutexName);
+                ownsUpdate = PhoneInstance.RequestStop(update, Path.Combine(root, "bin", "NuvemJTi.Softphone.exe"));
+                if (!ownsUpdate) return 2;
+            }
             Directory.CreateDirectory(root);
             using (Stream payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("softphone.zip"))
             using (var archive = new ZipArchive(payload, ZipArchiveMode.Read))
@@ -77,6 +77,11 @@ internal static class Installer
         {
             if (!validate) MessageBox.Show("Não foi possível instalar. Feche o aplicativo e tente novamente.", "Nuvem JTi");
             return 1;
+        }
+        finally
+        {
+            if (ownsUpdate) update.ReleaseMutex();
+            if (update != null) update.Dispose();
         }
     }
 }
