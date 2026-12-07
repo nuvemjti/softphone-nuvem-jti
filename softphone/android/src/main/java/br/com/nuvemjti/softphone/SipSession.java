@@ -2,6 +2,7 @@ package br.com.nuvemjti.softphone;
 
 import android.content.Context;
 import android.media.AudioManager;
+import org.linphone.core.AudioDevice;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -74,6 +75,7 @@ final class SipSession {
     };
     private AudioManager audioManager;
     private boolean communicationMode;
+    private Call manualAudioRouteCall;
     private final CoreListenerStub events = new CoreListenerStub() {
         @Override public void onCallStateChanged(Core engine, Call call, Call.State state, String message) {
             if (engine != core) return;
@@ -109,14 +111,64 @@ final class SipSession {
             }
             if (!live(call) && call.equals(videoProbeCall)) resetRemoteVideo(null);
             if (!live(call) && call.equals(videoIceLabCall)) videoIceLabCall = null;
-            if (state == Call.State.Connected || state == Call.State.StreamsRunning) prepareCallAudio();
+            if (!live(call) && call.equals(manualAudioRouteCall)) manualAudioRouteCall = null;
+            if (state == Call.State.Connected || state == Call.State.StreamsRunning) {
+                prepareCallAudio();
+                preferBluetooth(call);
+            }
             if (!live(call) && java.util.Arrays.stream(engine.getCalls()).noneMatch(SipSession::live)) finishCallAudio();
             if (isIncoming(state)) ringing = call;
             else if (call.equals(ringing)) ringing = null;
             PhoneService.sessionChanged();
         }
 
+        @Override public void onAudioDevicesListUpdated(Core engine) {
+            Call call = current();
+            if (engine == core && call != null && call.getState() == Call.State.StreamsRunning) preferBluetooth(call);
+        }
     };
+
+    private void preferBluetooth(Call call) {
+        if (!call.equals(current()) || call.equals(manualAudioRouteCall) || media == null
+                || !media.capture.isEmpty() || !media.playback.isEmpty()) return;
+        AudioDevice current = call.getOutputAudioDevice();
+        if (current != null && current.getType() != AudioDevice.Type.Earpiece) return;
+        for (AudioDevice device : core.getExtendedAudioDevices()) {
+            if (device.getType() == AudioDevice.Type.Bluetooth && device.hasCapability(AudioDevice.Capabilities.CapabilityPlay)
+                    && selectBluetooth(call, device)) return;
+        }
+    }
+
+    boolean selectCallAudio(Call call, AudioDevice device) {
+        if (device.getType() == AudioDevice.Type.Bluetooth) {
+            if (!selectBluetooth(call, device)) return false;
+        } else {
+            AudioDevice input = device.hasCapability(AudioDevice.Capabilities.CapabilityRecord) ? device
+                : java.util.Arrays.stream(core.getAudioDevices())
+                    .filter(candidate -> candidate.getType() == AudioDevice.Type.Microphone
+                        && candidate.hasCapability(AudioDevice.Capabilities.CapabilityRecord))
+                    .findFirst().orElse(null);
+            if (input != null) call.setInputAudioDevice(input);
+            call.setOutputAudioDevice(device);
+        }
+        manualAudioRouteCall = call;
+        return true;
+    }
+
+    private boolean selectBluetooth(Call call, AudioDevice output) {
+        AudioDevice input = output;
+        if (!output.hasCapability(AudioDevice.Capabilities.CapabilityRecord)) {
+            input = java.util.Arrays.stream(core.getExtendedAudioDevices())
+                .filter(device -> device.getType() == AudioDevice.Type.Bluetooth
+                    && device.getDeviceName().equals(output.getDeviceName())
+                    && device.hasCapability(AudioDevice.Capabilities.CapabilityRecord))
+                .findFirst().orElse(null);
+        }
+        if (input == null) return false;
+        call.setInputAudioDevice(input);
+        call.setOutputAudioDevice(output);
+        return true;
+    }
 
     void sampleVideo(Call call) {
         long now = SystemClock.elapsedRealtime();
@@ -336,6 +388,7 @@ final class SipSession {
     }
 
     void finishCallAudio() {
+        manualAudioRouteCall = null;
         if (!communicationMode) return;
         communicationMode = false;
         if (audioManager != null && audioManager.getMode() == AudioManager.MODE_IN_COMMUNICATION)

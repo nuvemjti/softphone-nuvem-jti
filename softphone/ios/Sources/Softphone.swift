@@ -34,6 +34,7 @@ final class PhoneModel: ObservableObject {
     @Published var callerNumber = ""
     @Published var duration = 0
     @Published var speakerphone = false
+    @Published private(set) var audioRoute = ""
     @Published private(set) var cameraOn = false
     @Published private(set) var remoteVideo = false
     @Published private(set) var remoteVideoReady = false
@@ -83,10 +84,13 @@ final class PhoneModel: ObservableObject {
     private var cancelling = false
     private var transferFailed = false
     private var systemCall: Call?
+    private var outgoingSystemCall: Call?
+    private var localCallAudio = false
     private var loadingContacts = false
     private var nextContactsRefresh = Date.distantPast
     private lazy var systemCalls = IncomingCallProvider(
-        answer: { [weak self] in self?.answerSIP(systemAudio: true) ?? false },
+        answer: { [weak self] in self?.answerSIP(systemAudio: $0) ?? false },
+        start: { [weak self] number in self?.startCall(number, systemAudio: true) ?? false },
         end: { [weak self] in self?.endSIP(self?.systemCall) ?? false },
         audioSessionChanged: { [weak self] active in self?.core?.activateAudioSession(activated: active) })
 
@@ -182,6 +186,19 @@ final class PhoneModel: ObservableObject {
         updateConsultation()
         let current = call
         state = live(current) ? current?.state ?? .Idle : .Idle
+        refreshAudioRoute()
+        if let outgoingSystemCall {
+            if !live(outgoingSystemCall), !consulting {
+                self.outgoingSystemCall = nil
+                systemCalls.remoteEnded()
+            } else if outgoingSystemCall.state == .Connected || outgoingSystemCall.state == .StreamsRunning {
+                systemCalls.connected()
+            }
+        }
+        if state == .Idle && localCallAudio {
+            localCallAudio = false
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
         if state != .Idle { stopMediaTests() }
         ready = account?.state == .Ok && !applyingMedia
         let receiving = state != .Idle && !canAnswer && receivesVideo(current)
@@ -237,14 +254,38 @@ final class PhoneModel: ObservableObject {
     }
 
     private func audio() throws {
+        core?.enableCallkit(enabled: false)
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
         try session.setActive(true)
     }
 
     func dial() {
-        do { try audio(); _ = core?.invite(url: try destination(number)) }
-        catch { alert = "Confira o número e as permissões de áudio." }
+        guard ready, call == nil else { return }
+        let dialed = number
+        guard (try? destination(dialed)) != nil else { alert = "Confira o número de destino."; return }
+        _ = systemCalls.requestStart(number: dialed) { [weak self] in
+            _ = self?.startCall(dialed, systemAudio: false)
+        }
+    }
+
+    private func startCall(_ number: String, systemAudio: Bool) -> Bool {
+        guard let core, call == nil else { return false }
+        stopMediaTests()
+        do {
+            if systemAudio { core.enableCallkit(enabled: true); core.configureAudioSession() }
+            else { try audio(); localCallAudio = true }
+            guard let outgoing = core.invite(url: try destination(number)) else { throw EnrollmentError.invalidProfile }
+            if systemAudio { outgoingSystemCall = outgoing }
+            return true
+        } catch {
+            if localCallAudio {
+                localCallAudio = false
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+            alert = "Confira o número e as permissões de áudio."
+            return false
+        }
     }
     func answer() {
         if !systemCalls.requestAnswer() && !answerSIP(systemAudio: false) {
@@ -257,8 +298,9 @@ final class PhoneModel: ObservableObject {
               let core else { return false }
         do {
             if systemAudio {
+                core.enableCallkit(enabled: true)
                 core.configureAudioSession()
-            } else { try audio() }
+            } else { try audio(); localCallAudio = true }
             try call.accept()
             return true
         } catch { return false }
@@ -460,8 +502,29 @@ final class PhoneModel: ObservableObject {
     func toggleSpeaker() {
         do {
             try AVAudioSession.sharedInstance().overrideOutputAudioPort(speakerphone ? .none : .speaker)
-            speakerphone.toggle()
+            refreshAudioRoute()
         } catch { alert = "Não foi possível trocar a saída de áudio." }
+    }
+
+    var callAudioInputs: [AVAudioSessionPortDescription] {
+        AVAudioSession.sharedInstance().availableInputs ?? []
+    }
+
+    func setCallAudioInput(_ input: AVAudioSessionPortDescription?) {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.overrideOutputAudioPort(.none)
+            try session.setPreferredInput(input)
+            refreshAudioRoute()
+        } catch { alert = "Não foi possível trocar a saída de áudio." }
+    }
+
+    private func refreshAudioRoute() {
+        let output = state == .Idle ? nil : AVAudioSession.sharedInstance().currentRoute.outputs.first
+        let name = output?.portName ?? ""
+        if name != audioRoute { audioRoute = name }
+        let speaker = output?.portType == .builtInSpeaker
+        if speaker != speakerphone { speakerphone = speaker }
     }
     func hold() {
         do {
@@ -863,6 +926,14 @@ struct PhoneView: View {
                     }
                 }
                 if callPanel == "audio" {
+                    Menu {
+                        Button("Padrão do sistema") { phone.setCallAudioInput(nil) }
+                        ForEach(phone.callAudioInputs, id: \.uid) { input in
+                            Button(input.portName) { phone.setCallAudioInput(input) }
+                        }
+                    } label: {
+                        Label(phone.audioRoute.isEmpty ? "Saída de áudio" : phone.audioRoute, systemImage: "speaker.wave.2")
+                    }.disabled(phone.state != .StreamsRunning)
                     gain("Volume de quem eu ouço", $phone.speakerGain)
                     gain("Volume do meu microfone", $phone.microphoneGain)
                 }

@@ -40,7 +40,7 @@ import org.linphone.mediastream.video.capture.CaptureTextureView;
 
 public final class PhoneActivity extends Activity {
     private static final int CAMERA_CALL_PERMISSION = 23, CAMERA_TEST_PERMISSION = 24,
-        MICROPHONE_TEST_PERMISSION = 25, NOTIFICATION_PERMISSION = 26;
+        MICROPHONE_TEST_PERMISSION = 25, NOTIFICATION_PERMISSION = 26, BLUETOOTH_PERMISSION = 27;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final SipSession sip = SipSession.INSTANCE;
     private Call answerOnPermission;
@@ -207,6 +207,7 @@ public final class PhoneActivity extends Activity {
         addText(preferences, "Versão " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")");
         addText(preferences, "Ajuste o áudio e as opções de telefonia do ramal.");
         button(preferences, "Dispositivos, transporte SIP, codecs e DTMF", this::settings);
+        button(preferences, "Bluetooth para chamadas", this::allowBluetooth);
         button(preferences, "Testar alto-falante", this::testSpeaker);
         button(preferences, "Testar microfone", () -> requestMediaTest(false));
         button(preferences, "Testar câmera", () -> requestMediaTest(true));
@@ -329,6 +330,7 @@ public final class PhoneActivity extends Activity {
         transferPanel.addView(transferState);
 
         audioPanel = callCard(callControls);
+        callButton(audioPanel, "Saída de áudio", this::chooseCallAudio);
         addGain(audioPanel, "Volume de quem eu ouço", false);
         addGain(audioPanel, "Volume do meu microfone", true);
         for (LinearLayout panel : new LinearLayout[]{keypadPanel, transferPanel, audioPanel}) panel.setVisibility(View.GONE);
@@ -520,6 +522,14 @@ public final class PhoneActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(requestCode, permissions, grants);
         if (requestCode == NOTIFICATION_PERMISSION) return;
+        if (requestCode == BLUETOOTH_PERMISSION) {
+            if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) {
+                if (sip.core != null) sip.core.reloadSoundDevices();
+                if (current() != null) chooseCallAudio();
+                else message("Bluetooth para chamadas autorizado.");
+            } else message("Para usar o Bluetooth, autorize Dispositivos próximos nos ajustes do Android.");
+            return;
+        }
         if (requestCode == MICROPHONE_TEST_PERMISSION || requestCode == CAMERA_TEST_PERMISSION) {
             if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED)
                 showMediaTest(requestCode == CAMERA_TEST_PERMISSION);
@@ -861,6 +871,49 @@ public final class PhoneActivity extends Activity {
         return device != null && device.getType() == AudioDevice.Type.Speaker;
     }
 
+    private boolean hasBluetoothPermission() {
+        return android.os.Build.VERSION.SDK_INT < 31
+            || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void allowBluetooth() {
+        if (!hasBluetoothPermission()) {
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, BLUETOOTH_PERMISSION);
+        } else {
+            if (sip.core != null) sip.core.reloadSoundDevices();
+            message("Bluetooth para chamadas autorizado. Use Áudio → Saída de áudio durante a chamada.");
+        }
+    }
+
+    private void chooseCallAudio() {
+        Call call = current();
+        if (call == null) return;
+        AudioDevice active = call.getOutputAudioDevice();
+        java.util.List<AudioDevice> routes = new java.util.ArrayList<>();
+        java.util.List<String> labels = new java.util.ArrayList<>();
+        int checked = -1;
+        for (AudioDevice device : sip.core.getExtendedAudioDevices()) {
+            if (!device.hasCapability(AudioDevice.Capabilities.CapabilityPlay)
+                    || device.getType() == AudioDevice.Type.BluetoothA2DP) continue;
+            if (active != null && device.getId().equals(active.getId())) checked = routes.size();
+            routes.add(device);
+            labels.add(device.getDeviceName());
+        }
+        if (routes.isEmpty()) {
+            message("O aparelho não disponibilizou saídas para a chamada.");
+            return;
+        }
+        AlertDialog.Builder picker = new AlertDialog.Builder(this).setTitle("Saída de áudio")
+            .setSingleChoiceItems(labels.toArray(new String[0]), checked, (dialog, index) -> {
+                dialog.dismiss();
+                if (!call.equals(current())) return;
+                if (!sip.selectCallAudio(call, routes.get(index)))
+                    message("O Bluetooth não disponibilizou microfone para a chamada.");
+            }).setNegativeButton("Fechar", null);
+        if (!hasBluetoothPermission()) picker.setNeutralButton("Autorizar Bluetooth", (dialog, which) -> allowBluetooth());
+        picker.show();
+    }
+
     private void toggleSpeaker() {
         Call call = current();
         if (call == null) return;
@@ -869,7 +922,7 @@ public final class PhoneActivity extends Activity {
             for (AudioDevice device : sip.core.getAudioDevices()) {
                 if (isSpeaker(device) && device.hasCapability(AudioDevice.Capabilities.CapabilityPlay)) {
                     previousOutput = currentOutput == null ? null : currentOutput.getId();
-                    call.setOutputAudioDevice(device);
+                    sip.selectCallAudio(call, device);
                     return;
                 }
             }
@@ -878,13 +931,12 @@ public final class PhoneActivity extends Activity {
             for (AudioDevice device : sip.core.getExtendedAudioDevices()) {
                 if (!device.hasCapability(AudioDevice.Capabilities.CapabilityPlay)) continue;
                 if (device.getId().equals(previousOutput) && !isSpeaker(device)) {
-                    call.setOutputAudioDevice(device);
-                    return;
+                    if (sip.selectCallAudio(call, device)) return;
                 }
                 if (device.getType() == AudioDevice.Type.Earpiece) earpiece = device;
             }
             if (earpiece != null) {
-                call.setOutputAudioDevice(earpiece);
+                sip.selectCallAudio(call, earpiece);
                 return;
             }
         }
