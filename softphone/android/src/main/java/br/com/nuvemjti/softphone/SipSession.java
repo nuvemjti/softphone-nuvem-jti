@@ -123,8 +123,11 @@ final class SipSession {
         }
 
         @Override public void onAudioDevicesListUpdated(Core engine) {
-            Call call = current();
-            if (engine == core && call != null && call.getState() == Call.State.StreamsRunning) preferBluetooth(call);
+            main.post(() -> {
+                if (engine != core || media == null) return;
+                Call call = current();
+                if (call != null && call.getState() == Call.State.StreamsRunning) preferBluetooth(call);
+            });
         }
     };
 
