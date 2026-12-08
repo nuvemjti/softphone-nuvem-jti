@@ -278,16 +278,6 @@ public final class PhoneActivity extends Activity {
             remoteVideo.setContentDescription("Vídeo da chamada");
             remoteVideo.setAlpha(0f);
             callVideo.addView(remoteVideo, new FrameLayout.LayoutParams(-1, -1));
-            if (BuildConfig.CALL_CAMERA_SURFACE) {
-                callCameraPreview = new CameraPreview(this);
-                callCameraPreview.setContentDescription("Minha câmera");
-                callCameraPreview.setVisibility(View.INVISIBLE);
-                callCameraPreview.setAspectRatio(480, 640);
-                FrameLayout.LayoutParams inset = new FrameLayout.LayoutParams(design.dp(84), design.dp(112),
-                    Gravity.BOTTOM | Gravity.END);
-                inset.setMargins(design.dp(8), design.dp(8), design.dp(8), design.dp(8));
-                callVideo.addView(callCameraPreview, inset);
-            }
         }
         column.addView(callVideo, new LinearLayout.LayoutParams(-1, 1));
 
@@ -583,6 +573,22 @@ public final class PhoneActivity extends Activity {
         }
         if (BuildConfig.CALL_CAMERA_SURFACE && !sip.sendingVideo(call)) {
             if (callCameraPending != null) return;
+            if (callCameraPreview == null) {
+                try {
+                    CameraPreview preview = new CameraPreview(this);
+                    preview.setContentDescription("Minha câmera");
+                    preview.setAspectRatio(480, 640);
+                    FrameLayout.LayoutParams inset = new FrameLayout.LayoutParams(design.dp(84), design.dp(112),
+                        Gravity.BOTTOM | Gravity.END);
+                    inset.setMargins(design.dp(8), design.dp(8), design.dp(8), design.dp(8));
+                    callVideo.addView(preview, inset);
+                    callCameraPreview = preview;
+                } catch (RuntimeException | LinkageError error) {
+                    android.util.Log.e("SoftphoneVideo", "Falha ao criar a miniatura de chamada.", error);
+                    message("Não foi possível abrir a miniatura da câmera.");
+                    return;
+                }
+            }
             callCameraPending = call;
             callCameraWaitUntil = android.os.SystemClock.elapsedRealtime() + 2500;
             update();
@@ -635,7 +641,7 @@ public final class PhoneActivity extends Activity {
         remoteVideo.setImportantForAccessibility(visible ? View.IMPORTANT_FOR_ACCESSIBILITY_YES
             : View.IMPORTANT_FOR_ACCESSIBILITY_NO);
 
-        if (BuildConfig.CALL_CAMERA_SURFACE) {
+        if (callCameraPreview != null) {
             if (inCall && (local || callCameraPending != null)) {
                 callCameraPreview.setVisibility(View.VISIBLE);
                 updateCallCameraPreview();
