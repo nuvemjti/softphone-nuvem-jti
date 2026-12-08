@@ -38,9 +38,9 @@ android {
         }
         minSdk 26
         targetSdk 36
-        versionCode twoWayVideoLab ? 32 : (remoteVideoLab ? 29 : (localCameraLab ? 27 : 36))
+        versionCode twoWayVideoLab ? 32 : (remoteVideoLab ? 29 : (localCameraLab ? 27 : 37))
         versionName twoWayVideoLab ? '0.4.29-camera-saida-unica'
-            : (remoteVideoLab ? '0.4.26-video-remoto-ice' : (localCameraLab ? '0.4.24-camera-local' : '0.4.33'))
+            : (remoteVideoLab ? '0.4.26-video-remoto-ice' : (localCameraLab ? '0.4.24-camera-local' : '0.4.34'))
         buildConfigField 'boolean', 'LOCAL_CAMERA_LAB', localCameraLab.toString()
         buildConfigField 'boolean', 'REMOTE_VIDEO_LAB', remoteVideoLab.toString()
         buildConfigField 'boolean', 'VIDEO_ICE_LAB', videoIceLab.toString()
