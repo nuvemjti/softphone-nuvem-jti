@@ -243,6 +243,7 @@ internal sealed partial class SipCore : IDisposable
         if (core == IntPtr.Zero) return;
         linphone_core_iterate(core);
         if (CallState != 0) { StopMicrophoneTest(); StopCameraTest(); }
+        PreferBluetoothForCall();
         if (VideoAvailable) RecoverRemoteVideo();
         if (!Consulting) return;
         if (finishing)
