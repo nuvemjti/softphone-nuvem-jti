@@ -260,6 +260,14 @@ final class PhoneModel: ObservableObject {
         try session.setActive(true)
     }
 
+    private func configureCallKitAudio(_ core: Core) {
+        core.callkitEnabled = true
+        core.configureAudioSession()
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord, mode: .voiceChat,
+            options: session.categoryOptions.union(.allowBluetoothHFP))
+    }
+
     func dial() {
         guard ready, call == nil else { return }
         let dialed = number
@@ -274,8 +282,7 @@ final class PhoneModel: ObservableObject {
         stopMediaTests()
         do {
             if systemAudio {
-                core.callkitEnabled = true
-                core.configureAudioSession()
+                configureCallKitAudio(core)
             } else {
                 try audio()
                 localCallAudio = true
@@ -303,8 +310,7 @@ final class PhoneModel: ObservableObject {
               let core else { return false }
         do {
             if systemAudio {
-                core.callkitEnabled = true
-                core.configureAudioSession()
+                configureCallKitAudio(core)
             } else { try audio(); localCallAudio = true }
             try call.accept()
             return true
