@@ -27,11 +27,78 @@ internal sealed partial class SipCore
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_set_capture_device(IntPtr value, IntPtr name);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_set_playback_device(IntPtr value, IntPtr name);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_set_ringer_device(IntPtr value, IntPtr name);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern IntPtr linphone_core_get_extended_audio_devices(IntPtr value);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_audio_device_get_type(IntPtr device);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_audio_device_get_capabilities(IntPtr device);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern IntPtr linphone_audio_device_get_device_name(IntPtr device);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern IntPtr linphone_audio_device_get_driver_name(IntPtr device);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_audio_device_unref(IntPtr device);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_call_set_input_audio_device(IntPtr call, IntPtr device);
+    [DllImport(Dll, CallingConvention = Cdecl)] private static extern void linphone_call_set_output_audio_device(IntPtr call, IntPtr device);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_play_local(IntPtr value, string file);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_start_echo_tester(IntPtr value, uint rate);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern int linphone_core_stop_echo_tester(IntPtr value);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern IntPtr linphone_call_get_current_params(IntPtr value);
     [DllImport(Dll, CallingConvention = Cdecl)] private static extern IntPtr linphone_call_params_get_used_audio_payload_type(IntPtr value);
+
+    private const int Bluetooth = 4, CanRecord = 1, CanPlay = 2;
+    private bool automaticCallAudio;
+    private IntPtr bluetoothCall;
+
+    private void PreferBluetoothForCall()
+    {
+        var call = Call;
+        if (call == IntPtr.Zero)
+        {
+            bluetoothCall = IntPtr.Zero;
+            return;
+        }
+        if (!automaticCallAudio || bluetoothCall == call || State(call) != Active) return;
+        bluetoothCall = call;
+
+        var list = IntPtr.Zero;
+        try
+        {
+            list = linphone_core_get_extended_audio_devices(core);
+            var inputs = new Dictionary<Tuple<string, string>, IntPtr>();
+            var outputs = new Dictionary<Tuple<string, string>, IntPtr>();
+            for (var node = list; node != IntPtr.Zero; node = bctbx_list_next(node))
+            {
+                var device = bctbx_list_get_data(node);
+                if (device == IntPtr.Zero || linphone_audio_device_get_type(device) != Bluetooth) continue;
+                int capabilities = linphone_audio_device_get_capabilities(device);
+                if ((capabilities & (CanRecord | CanPlay)) == (CanRecord | CanPlay))
+                {
+                    linphone_call_set_input_audio_device(call, device);
+                    linphone_call_set_output_audio_device(call, device);
+                    return;
+                }
+                var deviceName = linphone_audio_device_get_device_name(device);
+                if (deviceName == IntPtr.Zero) continue;
+                string name = DecodeDeviceName(NativeName(deviceName));
+                string driver = Marshal.PtrToStringAnsi(linphone_audio_device_get_driver_name(device));
+                if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(driver)) continue;
+                var identity = Tuple.Create(driver, name);
+                if ((capabilities & CanRecord) != 0) inputs[identity] = device;
+                if ((capabilities & CanPlay) != 0) outputs[identity] = device;
+            }
+            foreach (var output in outputs)
+            {
+                IntPtr input;
+                if (!inputs.TryGetValue(output.Key, out input)) continue;
+                linphone_call_set_input_audio_device(call, input);
+                linphone_call_set_output_audio_device(call, output.Value);
+                return;
+            }
+        }
+        catch (EntryPointNotFoundException) { automaticCallAudio = false; }
+        finally
+        {
+            for (var node = list; node != IntPtr.Zero; node = bctbx_list_next(node))
+                linphone_audio_device_unref(bctbx_list_get_data(node));
+            if (list != IntPtr.Zero) bctbx_list_free(list);
+        }
+    }
 
     internal string ActiveCodec
     {
@@ -221,6 +288,8 @@ internal sealed partial class SipCore
                 finally { bctbx_list_free(ordered); }
             });
         }
+        automaticCallAudio = string.IsNullOrEmpty(options.Capture) && string.IsNullOrEmpty(options.Playback);
+        bluetoothCall = IntPtr.Zero;
         IntPtr capture = IntPtr.Zero, playback = IntPtr.Zero, ringer = IntPtr.Zero;
         ReadSoundDevices((id, bytes) => {
             var name = DecodeDeviceName(bytes);
