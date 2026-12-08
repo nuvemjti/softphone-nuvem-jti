@@ -5,6 +5,7 @@ plugins {
 def localCameraLab = providers.gradleProperty('localCameraLab').map { it == 'true' }.getOrElse(false)
 def remoteVideoLab = providers.gradleProperty('remoteVideoLab').map { it == 'true' }.getOrElse(false)
 def twoWayVideoLab = providers.gradleProperty('twoWayVideoLab').map { it == 'true' }.getOrElse(false)
+def startupLab = providers.gradleProperty('startupLab').map { it == 'true' }.getOrElse(false)
 def videoIceLab = remoteVideoLab || twoWayVideoLab
 def callCameraSurface = !localCameraLab && !remoteVideoLab
 def camera2PatchedAar = providers.gradleProperty('camera2PatchedAar')
@@ -18,13 +19,28 @@ android {
     sourceSets.main.assets.srcDir('../assets')
     buildFeatures { buildConfig true }
 
+    bundle {
+        abi { enableSplit = false }
+        density { enableSplit = false }
+        language { enableSplit = false }
+    }
+
     defaultConfig {
         applicationId 'br.com.nuvemjti.softphone'
+        manifestPlaceholders = [
+            softphoneLabel: startupLab ? 'Softphone JTi · Diagnóstico' : 'Nuvem JTi Softphone',
+            activationScheme: startupLab ? 'nuvemjti-diagnostico' : 'nuvemjti',
+        ]
+        if (startupLab) {
+            applicationIdSuffix '.diagnostico'
+            versionNameSuffix '-diagnostico'
+            ndk { abiFilters 'arm64-v8a' }
+        }
         minSdk 26
         targetSdk 36
-        versionCode twoWayVideoLab ? 32 : (remoteVideoLab ? 29 : (localCameraLab ? 27 : 34))
+        versionCode twoWayVideoLab ? 32 : (remoteVideoLab ? 29 : (localCameraLab ? 27 : 36))
         versionName twoWayVideoLab ? '0.4.29-camera-saida-unica'
-            : (remoteVideoLab ? '0.4.26-video-remoto-ice' : (localCameraLab ? '0.4.24-camera-local' : '0.4.31'))
+            : (remoteVideoLab ? '0.4.26-video-remoto-ice' : (localCameraLab ? '0.4.24-camera-local' : '0.4.33'))
         buildConfigField 'boolean', 'LOCAL_CAMERA_LAB', localCameraLab.toString()
         buildConfigField 'boolean', 'REMOTE_VIDEO_LAB', remoteVideoLab.toString()
         buildConfigField 'boolean', 'VIDEO_ICE_LAB', videoIceLab.toString()
@@ -34,7 +50,7 @@ android {
 
 androidComponents {
     beforeVariants(selector().withBuildType('release')) { variant ->
-        if (localCameraLab || videoIceLab) variant.enable = false
+        if (localCameraLab || videoIceLab || startupLab) variant.enable = false
     }
 }
 
